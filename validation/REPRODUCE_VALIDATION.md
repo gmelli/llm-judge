@@ -36,7 +36,7 @@ The validation results (82% accuracy, 24% improvement over baseline) were obtain
 
 ```python
 # Install the library
-pip install llm-judge
+pip install "llm-judge @ git+https://github.com/gmelli/llm-judge"
 
 # Run the Phase 4 validation script
 python validation/phase4_hundred_cases.py
@@ -49,7 +49,7 @@ python validation/phase4_hundred_cases.py
 
 #### Step 1: Install Dependencies
 ```bash
-pip install llm-judge datasets rouge-score
+pip install "llm-judge @ git+https://github.com/gmelli/llm-judge" datasets rouge-score
 ```
 
 #### Step 2: Load a Real Dataset

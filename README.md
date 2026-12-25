@@ -1,8 +1,6 @@
 # LLM-as-Judge Library
 
 [![CI](https://github.com/gmelli/llm-judge/actions/workflows/ci.yml/badge.svg)](https://github.com/gmelli/llm-judge/actions/workflows/ci.yml)
-[![PyPI version](https://badge.fury.io/py/llm-judge.svg)](https://badge.fury.io/py/llm-judge)
-[![Python Support](https://img.shields.io/pypi/pyversions/llm-judge.svg)](https://pypi.org/project/llm-judge/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![codecov](https://codecov.io/gh/gmelli/llm-judge/branch/main/graph/badge.svg)](https://codecov.io/gh/gmelli/llm-judge)
 
@@ -27,13 +25,13 @@ Evaluating LLM output is one of the hardest problems in production AI. Human eva
 ## Installation
 
 ```bash
-pip install llm-judge
+pip install "llm-judge @ git+https://github.com/gmelli/llm-judge"
 ```
 
 For development installation with all providers:
 
 ```bash
-pip install "llm-judge[all]"
+pip install "llm-judge[all] @ git+https://github.com/gmelli/llm-judge"
 ```
 
 ## Quick Start

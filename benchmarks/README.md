@@ -89,7 +89,7 @@ Research shows LLM-as-Judge (especially GPT-4 based):
 
 ```python
 # Install dependencies
-pip install llm-judge datasets rouge-score
+pip install "llm-judge @ git+https://github.com/gmelli/llm-judge" datasets rouge-score
 
 # Run benchmark evaluation
 python run_benchmarks.py --dataset summeval --model gpt-4 --samples 100

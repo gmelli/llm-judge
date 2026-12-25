@@ -15,12 +15,12 @@
 
 ### Basic Installation
 ```bash
-pip install llm-judge
+pip install "llm-judge @ git+https://github.com/gmelli/llm-judge"
 ```
 
 ### With Provider Support
 ```bash
-pip install "llm-judge[providers]"
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge"
 ```
 
 ### Development Installation
@@ -485,7 +485,7 @@ async def evaluate_many(contents, categories):
 ```python
 # Error: No module named 'openai'
 # Solution: Install provider dependencies
-pip install "llm-judge[providers]"
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge"
 ```
 
 #### API Key Issues
