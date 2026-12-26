@@ -3,6 +3,8 @@ Main Judge class that orchestrates evaluations.
 """
 
 import asyncio
+import hashlib
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -26,7 +28,7 @@ class Judge:
     def __init__(
         self,
         provider: Optional[Union[str, JudgeProvider, List[JudgeProvider]]] = None,
-        temperature: float = 0.1,
+        temperature: Optional[float] = None,
         consensus_mode: Optional[ConsensusMode] = None,
         cache_enabled: bool = True,
         track_costs: bool = True,
@@ -38,16 +40,28 @@ class Judge:
 
         Args:
             provider: Provider name, instance, or list of providers
-            temperature: Temperature for LLM generation
+            temperature: Sampling temperature. None uses the model's default, which
+                is the only value many current models accept.
             consensus_mode: Mode for multi-provider consensus
             cache_enabled: Whether to cache evaluation results
             track_costs: Whether to track evaluation costs
             cost_history_file: Optional file to persist cost history
             **kwargs: Additional provider configuration
+
+        Raises:
+            ImportError: If the provider's package is not installed
         """
+        if "providers" in kwargs:
+            # Without this, the argument is swallowed and the mock provider judges
+            raise TypeError(
+                "Judge() has no 'providers' argument; pass provider=[...] with "
+                "provider instances"
+            )
         self.temperature = temperature
         self.cache_enabled = cache_enabled
         self.cache: Dict[str, EvaluationResult] = {}
+        self._cache_hits = 0
+        self._cache_misses = 0
         self.evaluation_engine = EvaluationEngine()
         self.comparison_evaluator = ComparisonEvaluator(self.evaluation_engine)
 
@@ -59,7 +73,14 @@ class Judge:
             self.cost_tracker = None  # type: ignore[assignment]
 
         # Set up providers
-        self.providers = self._setup_providers(provider or "mock", **kwargs)
+        if provider is None:
+            warnings.warn(
+                "No provider given, so the mock provider will invent the verdicts. "
+                'Pass provider="mock" if that is what you want.',
+                stacklevel=2,
+            )
+            provider = "mock"
+        self.providers = self._setup_providers(provider, **kwargs)
         self.consensus_mode = consensus_mode
 
         # Set up consensus judge if multiple providers
@@ -75,15 +96,20 @@ class Judge:
         self, provider: Union[str, JudgeProvider, List[JudgeProvider]], **kwargs
     ) -> Union[JudgeProvider, List[JudgeProvider]]:
         """Set up provider(s) based on input."""
-        if isinstance(provider, list):
-            return provider
-        elif isinstance(provider, JudgeProvider):
-            return provider
-        elif isinstance(provider, str):
+        if isinstance(provider, str):
             return self._create_provider(provider, **kwargs)
-        else:
-            # Default to mock provider for testing
-            return self._create_provider("mock", **kwargs)
+        if isinstance(provider, JudgeProvider):
+            return provider
+        if (
+            isinstance(provider, list)
+            and provider
+            and all(isinstance(p, JudgeProvider) for p in provider)
+        ):
+            return provider
+        raise TypeError(
+            "provider must be a provider name, a provider instance, or a list of "
+            f"provider instances, got {provider!r}"
+        )
 
     def _create_provider(self, provider_name: str, **kwargs) -> JudgeProvider:
         """Create a provider instance by name."""
@@ -99,26 +125,13 @@ class Judge:
         if provider_name not in provider_map:
             raise ValueError(f"Unknown provider: {provider_name}")
 
-        # Dynamic import
+        # Dynamic import. A failure propagates: a stand-in would invent verdicts.
         module_path, class_name = provider_map[provider_name].rsplit(".", 1)
-        try:
-            module = __import__(module_path, fromlist=[class_name])
-            provider_class = getattr(module, class_name)
-            provider_instance: JudgeProvider = provider_class(
-                temperature=self.temperature, **kwargs
-            )
-            return provider_instance
-        except (ImportError, AttributeError) as e:
-            # Log the error for debugging
-            import logging
-
-            logger = logging.getLogger(__name__)
-            logger.warning(f"Failed to import {provider_name} provider: {e}")
-
-            # Fall back to mock provider if import fails
-            from llm_judge.providers.mock import MockProvider
-
-            return MockProvider(temperature=self.temperature, **kwargs)
+        module = __import__(module_path, fromlist=[class_name])
+        provider_instance: JudgeProvider = getattr(module, class_name)(
+            temperature=self.temperature, **kwargs
+        )
+        return provider_instance
 
     async def evaluate(
         self,
@@ -138,13 +151,19 @@ class Judge:
 
         Returns:
             EvaluationResult with scores and optional feedback
+
+        Raises:
+            EvaluationError: If a provider did not produce a usable verdict
         """
         # Check cache
-        cache_key = f"{content[:100]}_{category.name}"
+        digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+        cache_key = f"{category.name}_{digest}"
         use_cache = self.cache_enabled if use_cache is None else use_cache
 
         if use_cache and cache_key in self.cache:
+            self._cache_hits += 1
             return self.cache[cache_key]
+        self._cache_misses += 1
 
         # Perform evaluation
         if self.consensus_judge:
@@ -272,6 +291,10 @@ class Judge:
 
         Returns:
             List of EvaluationResults
+
+        Raises:
+            EvaluationError: If any evaluation fails, after the others have finished.
+                With the cache enabled, a second call repeats only the failed ones.
         """
         # Create semaphore for concurrency control
         semaphore = asyncio.Semaphore(max_concurrent)
@@ -282,9 +305,13 @@ class Judge:
 
         # Run evaluations concurrently
         tasks = [evaluate_with_semaphore(content) for content in contents]
-        results = await asyncio.gather(*tasks)
+        # Let every evaluation finish before raising, so that none is paid for twice
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
-        return results
+        return results  # type: ignore[return-value]
 
     def clear_cache(self) -> None:
         """Clear the evaluation cache."""
@@ -294,8 +321,8 @@ class Judge:
         """Get cache statistics."""
         return {
             "size": len(self.cache),
-            "hits": getattr(self, "_cache_hits", 0),
-            "misses": getattr(self, "_cache_misses", 0),
+            "hits": self._cache_hits,
+            "misses": self._cache_misses,
         }
 
     def get_cost_summary(self) -> Dict[str, Any]:

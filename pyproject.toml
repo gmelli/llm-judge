@@ -7,7 +7,7 @@ name = "llm-judge"
 version = "0.1.0"
 description = "A robust LLM-as-Judge library for content evaluation and categorization"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = {text = "MIT"}
 authors = [
     {name = "Gabor Melli", email = "gabor@melli.ca"},
@@ -26,7 +26,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -47,9 +46,11 @@ dependencies = [
 
 [project.optional-dependencies]
 providers = [
-    "openai>=1.0.0",
-    "anthropic>=0.20.0",
-    "google-generativeai>=0.3.0",
+    # Older releases fail with current httpx. Newer major releases remove parameters:
+    # raise a limit after the tests pass on it.
+    "openai>=1.55.3,<4",
+    "anthropic>=0.40.0,<3",
+    "google-generativeai>=0.5.4",  # The first with response_schema
 ]
 dev = [
     "pytest>=7.0.0",
@@ -72,7 +73,7 @@ all = [
 
 [project.urls]
 Homepage = "https://github.com/gmelli/llm-judge"
-Documentation = "https://gmelli.github.io/llm-judge"
+Documentation = "https://github.com/gmelli/llm-judge/tree/main/docs"
 Repository = "https://github.com/gmelli/llm-judge"
 Issues = "https://github.com/gmelli/llm-judge/issues"
 

@@ -7,7 +7,12 @@ import os
 from typing import Any, List, Optional
 
 from llm_judge.core.category import CategoryDefinition, Example
-from llm_judge.providers.base import JudgeProvider, ProviderResult
+from llm_judge.providers.base import (
+    EvaluationError,
+    JudgeProvider,
+    ProviderResult,
+    read_verdict,
+)
 
 
 class OpenAIProvider(JudgeProvider):
@@ -22,16 +27,17 @@ class OpenAIProvider(JudgeProvider):
 
     def __init__(
         self,
-        model: str = "gpt-4-turbo-preview",
-        temperature: float = 0.1,
+        model: str = "gpt-6-luna",
+        temperature: Optional[float] = None,
         api_key: Optional[str] = None,
         **kwargs,
     ):
         """Initialize OpenAI provider.
 
         Args:
-            model: OpenAI model to use (default "gpt-4-turbo-preview").
-            temperature: Sampling temperature for generation.
+            model: OpenAI model to use (default "gpt-6-luna").
+            temperature: Sampling temperature. None uses the model's default, which
+                is the only value many current models accept.
             api_key: OpenAI API key. If None, reads from OPENAI_API_KEY env var.
             **kwargs: Additional configuration parameters.
 
@@ -71,7 +77,7 @@ class OpenAIProvider(JudgeProvider):
             except ImportError as e:
                 raise ImportError(
                     "OpenAI provider requires 'openai' package. "
-                    "Install with: pip install llm-judge[providers]"
+                    "Install with: pip install openai"
                 ) from e
         return self._client
 
@@ -91,6 +97,9 @@ class OpenAIProvider(JudgeProvider):
 
         Returns:
             ProviderResult with evaluation details
+
+        Raises:
+            EvaluationError: If the model did not produce a usable verdict
         """
         # Prepare the evaluation prompt
         prompt = self.prepare_prompt(content, category, examples)
@@ -100,52 +109,54 @@ class OpenAIProvider(JudgeProvider):
 {
     "category_match": boolean,
     "confidence": float (0-1),
-    "scores": {property_name: score, ...},
+    "scores": {property_name: float (0-1), ...},
     "reasoning": "brief explanation"
 }"""
 
+        client = self.client  # A missing package or key raises here, as documented
+
+        # Many current models accept only their default temperature
+        options = {} if self.temperature is None else {"temperature": self.temperature}
+
         try:
-            # Call OpenAI API
-            response = self.client.chat.completions.create(
+            response = client.chat.completions.create(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
                 ],
-                temperature=self.temperature,
                 response_format={"type": "json_object"},
+                **options,
             )
+            choice = response.choices[0]
+            if choice.finish_reason in ("length", "content_filter"):
+                raise ValueError(f"reply stopped early: {choice.finish_reason}")
+            if getattr(choice.message, "refusal", None):
+                raise ValueError(f"refused: {choice.message.refusal}")
 
-            # Parse response
-            result_data = json.loads(response.choices[0].message.content)
-
-            # Calculate token usage and cost
-            tokens_used = response.usage.total_tokens if response.usage else 0
-            cost = self._calculate_cost(tokens_used)
-
-            return ProviderResult(
-                category_match=result_data.get("category_match", False),
-                confidence=result_data.get("confidence", 0.0),
-                scores=result_data.get("scores", {}),
-                reasoning=result_data.get("reasoning", ""),
-                raw_response=response.choices[0].message.content,
-                model=self.model,
-                tokens_used=tokens_used,
-                cost=cost,
+            response_text = choice.message.content or ""
+            match, confidence, scores, reasoning = read_verdict(
+                json.loads(response_text)
             )
-
         except Exception as e:
-            # Handle errors gracefully
-            return ProviderResult(
-                category_match=False,
-                confidence=0.0,
-                scores={},
-                reasoning=f"Evaluation failed: {str(e)}",
-                raw_response="",
-                model=self.model,
-                tokens_used=0,
-                cost=0.0,
-            )
+            raise EvaluationError(str(e), "openai", self.model) from e
+
+        usage = self._usage(
+            response.usage.prompt_tokens if response.usage else 0,
+            response.usage.completion_tokens if response.usage else 0,
+        )
+        return ProviderResult(
+            category_match=match,
+            confidence=confidence,
+            scores=scores,
+            reasoning=reasoning,
+            raw_response=response_text,
+            model=self.model,
+            provider="openai",
+            tokens_used=usage["total_tokens"],
+            cost=usage["total_cost"],
+            metadata={"usage": usage},
+        )
 
     async def batch_evaluate(
         self,
@@ -169,24 +180,3 @@ class OpenAIProvider(JudgeProvider):
             result = await self.evaluate(content, category)
             results.append(result)
         return results
-
-    def _calculate_cost(self, tokens: int) -> float:
-        """
-        Calculate approximate cost based on token usage.
-
-        Args:
-            tokens: Number of tokens used
-
-        Returns:
-            Estimated cost in USD
-        """
-        # Approximate pricing (as of 2024)
-        # These should be updated based on current OpenAI pricing
-        pricing = {
-            "gpt-4-turbo-preview": 0.01 / 1000,  # $0.01 per 1K tokens
-            "gpt-4": 0.03 / 1000,  # $0.03 per 1K tokens
-            "gpt-3.5-turbo": 0.001 / 1000,  # $0.001 per 1K tokens
-        }
-
-        rate = pricing.get(self.model, 0.01 / 1000)
-        return tokens * rate

@@ -10,7 +10,12 @@ import os
 from typing import Any, Dict, List, Optional
 
 from llm_judge.core.category import CategoryDefinition, Example
-from llm_judge.providers.base import JudgeProvider, ProviderResult
+from llm_judge.providers.base import (
+    EvaluationError,
+    JudgeProvider,
+    ProviderResult,
+    read_verdict,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,20 +35,22 @@ class GeminiProvider(JudgeProvider):
     """Google Gemini provider with structured output support.
 
     This provider offers:
-    - High quality evaluations (92-95/100 score)
-    - Excellent cost efficiency ($0.30-$1.25 per 1M tokens)
     - Structured JSON output for consistent results
-    - Thinking budget for enhanced reasoning
-    - Support for Gemini 2.5 Pro/Flash and 1.5 Pro/Flash models
+
+    It uses the google-generativeai package, which Google no longer supports.
 
     Attributes:
         api_key: Google API key for authentication
-        thinking_budget: Token budget for reasoning (-1 for dynamic)
+        thinking_budget: Leave at -1. The google-generativeai package cannot send it.
         use_structured_output: Whether to use JSON mode for consistent output
     """
 
     # Model pricing per 1M tokens (input/output)
     MODEL_COSTS = {
+        "gemini-3.8-flash": (1.50, 7.50),  # From January 1, 2027
+        "gemini-3.5-flash-lite": (0.30, 2.50),
+        "gemini-2.5-flash-lite": (0.10, 0.40),
+        # Shut down; kept so that old cost records can still be read
         "gemini-2.0-flash-exp": (0.0, 0.0),  # Free experimental model
         "gemini-1.5-flash": (0.075, 0.30),
         "gemini-1.5-flash-8b": (0.0375, 0.15),
@@ -53,8 +60,8 @@ class GeminiProvider(JudgeProvider):
 
     def __init__(
         self,
-        model: str = "gemini-1.5-flash",
-        temperature: float = 0.1,
+        model: str = "gemini-3.5-flash-lite",
+        temperature: Optional[float] = None,
         api_key: Optional[str] = None,
         thinking_budget: int = -1,
         use_structured_output: bool = True,
@@ -63,8 +70,8 @@ class GeminiProvider(JudgeProvider):
         """Initialize Gemini provider.
 
         Args:
-            model: Gemini model to use (gemini-2.5-pro, gemini-2.5-flash, etc.)
-            temperature: Generation temperature (0.0-1.0)
+            model: Gemini model to use (gemini-3.5-flash-lite, gemini-3.8-flash, etc.)
+            temperature: Generation temperature. None uses the model's default.
             api_key: Google API key (or set GOOGLE_API_KEY env var)
             thinking_budget: Token budget for reasoning (-1 for dynamic, 128-32768 for fixed)
             use_structured_output: Use structured JSON output for consistency
@@ -103,12 +110,13 @@ class GeminiProvider(JudgeProvider):
 
     def _init_model(self):
         """Initialize the Gemini model with generation config."""
-        generation_config = {
-            "temperature": self.temperature,
+        generation_config: Dict[str, Any] = {
             "top_p": 0.95,
             "top_k": 40,
             "max_output_tokens": 8192,
         }
+        if self.temperature is not None:
+            generation_config["temperature"] = self.temperature
 
         # Add thinking budget for Gemini 2.5 models
         if "2.5" in self.model or "2.0" in self.model:
@@ -117,8 +125,8 @@ class GeminiProvider(JudgeProvider):
 
         # Add response schema for structured output if requested
         if self.use_structured_output:
-            generation_config["response_mime_type"] = "application/json"  # type: ignore[assignment]
-            generation_config["response_schema"] = self._get_response_schema()  # type: ignore[assignment]
+            generation_config["response_mime_type"] = "application/json"
+            generation_config["response_schema"] = self._get_response_schema()
 
         self.client = genai.GenerativeModel(
             model_name=self.model,
@@ -144,7 +152,7 @@ class GeminiProvider(JudgeProvider):
                 },
                 "property_scores": {
                     "type": "object",
-                    "description": "Scores for each characteristic property as key-value pairs",
+                    "description": "Score from 0 to 1 for each characteristic property",
                 },
                 "reasoning": {
                     "type": "string",
@@ -215,7 +223,7 @@ Content to Evaluate:
 {content}
 
 Evaluate whether this content matches the category based on the characteristic properties.
-Provide detailed reasoning and scores for each property.
+Provide detailed reasoning and, for each property, a score from 0 to 1 for how well it is met.
 """
 
         if not self.use_structured_output:
@@ -248,54 +256,45 @@ Return your evaluation as a JSON object with these fields:
             ProviderResult with evaluation details
 
         Raises:
-            Exception: If Gemini API call fails
+            EvaluationError: If Gemini did not produce a usable verdict
         """
-        try:
-            # Create the evaluation prompt
-            prompt = self._create_evaluation_prompt(content, category, examples)
+        prompt = self._create_evaluation_prompt(content, category, examples)
 
-            # Generate response
-            response = self.client.generate_content(prompt)
+        try:
+            response_text = self.client.generate_content(prompt).text
 
             # Parse response based on output mode
             if self.use_structured_output:
                 # Response is already structured JSON
-                result_data = json.loads(response.text)
+                result_data = json.loads(response_text)
             else:
                 # Try to extract JSON from text response
-                result_data = self._extract_json_from_text(response.text)
-
-            # Calculate token usage for cost tracking
-            usage = self._calculate_usage(prompt, response.text)
-
-            return ProviderResult(
-                category_match=result_data.get("matches_category", False),
-                confidence=result_data.get("confidence", 0.0),
-                scores=result_data.get("property_scores", {}),
-                reasoning=result_data.get("reasoning", ""),
-                raw_response=response.text,
-                model=self.model,
-                provider="gemini",
-                metadata={
-                    "usage": usage,
-                    "similar_examples": result_data.get("similar_examples", []),
-                    "feedback": result_data.get("feedback", ""),
-                },
+                result_data = self._extract_json_from_text(response_text)
+            match, confidence, scores, reasoning = read_verdict(
+                result_data, "matches_category", "property_scores"
             )
-
         except Exception as e:
-            logger.error(f"Gemini evaluation failed: {e}")
-            # Return a default result on error
-            return ProviderResult(
-                category_match=False,
-                confidence=0.0,
-                scores={},
-                reasoning=f"Evaluation failed: {str(e)}",
-                raw_response=str(e),
-                model=self.model,
-                provider="gemini",
-                metadata={"error": str(e)},
-            )
+            raise EvaluationError(str(e), "gemini", self.model) from e
+
+        # Calculate token usage for cost tracking
+        usage = self._calculate_usage(prompt, response_text)
+
+        return ProviderResult(
+            category_match=match,
+            confidence=confidence,
+            scores=scores,
+            reasoning=reasoning,
+            raw_response=response_text,
+            model=self.model,
+            provider="gemini",
+            tokens_used=usage["total_tokens"],
+            cost=usage["total_cost"],
+            metadata={
+                "usage": usage,
+                "similar_examples": result_data.get("similar_examples", []),
+                "feedback": result_data.get("feedback", ""),
+            },
+        )
 
     def _extract_json_from_text(self, text: str) -> Dict[str, Any]:
         """Extract JSON from text response.
@@ -305,6 +304,9 @@ Return your evaluation as a JSON object with these fields:
 
         Returns:
             Parsed JSON dictionary
+
+        Raises:
+            ValueError: If the text holds no JSON object
         """
         # First, try to parse the entire text as JSON
         try:
@@ -337,14 +339,7 @@ Return your evaluation as a JSON object with these fields:
             except json.JSONDecodeError:
                 continue
 
-        # If no valid JSON found, return defaults
-        logger.warning("Could not extract JSON from Gemini response")
-        return {
-            "matches_category": False,
-            "confidence": 0.0,
-            "property_scores": {},
-            "reasoning": text,
-        }
+        raise ValueError(f"no JSON object in the reply: {text[:200]!r}")
 
     def _calculate_usage(self, prompt: str, response: str) -> Dict[str, Any]:
         """Calculate token usage and cost.

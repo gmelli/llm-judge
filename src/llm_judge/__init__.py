@@ -20,7 +20,7 @@ from llm_judge.core.evaluation import (
     EvaluationResult,
 )
 from llm_judge.core.judge import Judge
-from llm_judge.providers.base import JudgeProvider, ProviderResult
+from llm_judge.providers.base import EvaluationError, JudgeProvider, ProviderResult
 from llm_judge.providers.mock import MockConfig
 from llm_judge.utils.consensus import ConsensusJudge, ConsensusMode
 
@@ -42,6 +42,7 @@ __all__ = [
     # Registry
     "CategoryRegistry",
     # Providers
+    "EvaluationError",
     "JudgeProvider",
     "ProviderResult",
     "MockConfig",

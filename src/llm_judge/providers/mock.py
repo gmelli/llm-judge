@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from llm_judge.core.category import CategoryDefinition, Example
-from llm_judge.providers.base import JudgeProvider, ProviderResult
+from llm_judge.providers.base import EvaluationError, JudgeProvider, ProviderResult
 
 
 @dataclass
@@ -75,7 +75,7 @@ class MockProvider(JudgeProvider):
     def __init__(
         self,
         model: str = "mock-gpt-4",
-        temperature: float = 0.1,
+        temperature: Optional[float] = None,
         config: Optional[MockConfig] = None,
         **kwargs: Any,
     ):
@@ -83,11 +83,11 @@ class MockProvider(JudgeProvider):
 
         Args:
             model: Mock model name
-            temperature: Temperature setting (affects response variability)
+            temperature: Temperature setting (affects response variability, default 0.1)
             config: Mock configuration settings
             **kwargs: Additional provider arguments
         """
-        super().__init__(model, temperature, **kwargs)
+        super().__init__(model, 0.1 if temperature is None else temperature, **kwargs)
         self._mock_config = config or MockConfig()
         # Keep self.config as dict for backward compatibility with type checker
         self.config: Dict[str, Any] = {
@@ -147,7 +147,7 @@ class MockProvider(JudgeProvider):
 
         # Simulate failures
         if await self._should_fail():
-            return self._create_error_result()
+            raise self._create_error()
 
         # Generate realistic evaluation
         result = self._generate_evaluation(content, category, examples)
@@ -189,27 +189,15 @@ class MockProvider(JudgeProvider):
             return False
         return bool(random.random() < self.config["failure_rate"])
 
-    def _create_error_result(self) -> ProviderResult:
-        """Create a realistic error result."""
+    def _create_error(self) -> EvaluationError:
+        """Create a realistic error."""
         error_messages = [
             "Rate limit exceeded. Please try again later.",
             "Model overloaded. Request timeout.",
             "Invalid API response format.",
             "Context length exceeded.",
         ]
-
-        error_msg = random.choice(error_messages)
-
-        return ProviderResult(
-            category_match=False,
-            confidence=0.0,
-            scores={},
-            reasoning=f"Evaluation failed: {error_msg}",
-            raw_response="",
-            model=self.model,
-            provider="mock",
-            error=error_msg,
-        )
+        return EvaluationError(random.choice(error_messages), "mock", self.model)
 
     def _generate_evaluation(
         self,

@@ -90,10 +90,10 @@ class CharacteristicProperty:
         """
         if isinstance(self.threshold, Range):
             return bool(self.threshold.contains(value))
-        elif isinstance(self.threshold, (int, float)):
+        elif isinstance(self.threshold, (int, float)) and not isinstance(
+            self.threshold, bool
+        ):
             return bool(value >= self.threshold)
-        elif isinstance(self.threshold, bool):
-            return bool(value == self.threshold)
         else:
             return bool(value == self.threshold)
 

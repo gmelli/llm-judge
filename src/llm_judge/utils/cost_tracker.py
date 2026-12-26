@@ -71,6 +71,17 @@ class CostTracker:
 
     # Model pricing per 1M tokens (input, output)
     MODEL_PRICING = {
+        # Current models, December 2026
+        "gpt-6.3-astra": (8.0, 40.0),
+        "gpt-6.2-sol": (2.0, 10.0),
+        "gpt-6-luna": (0.1, 0.5),
+        "claude-opus-5-6": (4.0, 20.0),
+        "claude-sonnet-5-6": (2.0, 10.0),
+        "claude-haiku-5-5": (0.1, 0.5),
+        "gemini-3.8-flash": (1.50, 7.50),  # From January 1, 2027
+        "gemini-3.5-flash-lite": (0.30, 2.50),
+        "gemini-2.5-flash-lite": (0.10, 0.40),
+        # Shut down or about to be; kept so that old cost records can still be read
         # OpenAI models
         "gpt-4-turbo-preview": (10.0, 30.0),
         "gpt-4": (30.0, 60.0),
@@ -179,8 +190,10 @@ class CostTracker:
         Returns:
             Tuple of (input_cost, output_cost, total_cost)
         """
-        # Get pricing for model (default to GPT-3.5 pricing if unknown)
-        pricing = self.MODEL_PRICING.get(model, (0.5, 1.5))
+        pricing = self.MODEL_PRICING.get(model)
+        if pricing is None:
+            logger.warning(f"No price known for {model}; its cost is a rough guess")
+            pricing = (10.0, 10.0)
         input_price_per_million = pricing[0]
         output_price_per_million = pricing[1]
 
@@ -316,34 +329,31 @@ class CostTracker:
         model_name = most_expensive[0]
         model_data = most_expensive[1]
 
-        # Recommend alternatives
-        if "gpt-4" in model_name and "turbo" not in model_name:
-            recommendations.append(
-                {
-                    "current": model_name,
-                    "alternative": "gpt-4-turbo-preview",
-                    "potential_savings": "~66%",
-                    "reason": "GPT-4 Turbo offers similar quality at 1/3 the cost",
-                }
+        # Recommend the maker's cheaper model, if it is cheaper
+        alternatives = {
+            "gpt": "gpt-6-luna",
+            "claude": "claude-haiku-5-5",
+            "gemini": "gemini-3.5-flash-lite",
+        }
+        for family, alternative in alternatives.items():
+            current_price = self.MODEL_PRICING.get(model_name)
+            if family not in model_name or not current_price or not all(current_price):
+                continue
+            savings = 1 - max(
+                new / old
+                for new, old in zip(self.MODEL_PRICING[alternative], current_price)
             )
-        elif "claude-3-opus" in model_name:
-            recommendations.append(
-                {
-                    "current": model_name,
-                    "alternative": "claude-3-sonnet-20240229",
-                    "potential_savings": "~80%",
-                    "reason": "Claude Sonnet offers good quality at much lower cost",
-                }
-            )
-        elif "gemini-1.5-pro" in model_name:
-            recommendations.append(
-                {
-                    "current": model_name,
-                    "alternative": "gemini-1.5-flash",
-                    "potential_savings": "~97%",
-                    "reason": "Gemini Flash is extremely cost-effective for most evaluations",
-                }
-            )
+            if savings > 0:
+                recommendations.append(
+                    {
+                        "current": model_name,
+                        "alternative": alternative,
+                        # Rounded down; the small term absorbs floating point error
+                        "potential_savings": f"at least {int(savings * 100 + 1e-9)}%",
+                        "reason": f"{alternative} costs less per token; "
+                        "check its verdicts on your own data first",
+                    }
+                )
 
         # Recommend batching
         avg_tokens = sum(c.total_tokens for c in self.history[-20:]) / min(
@@ -373,9 +383,13 @@ class CostTracker:
         # Convert to JSON-serializable format
         data = [cost.to_dict() for cost in self.history]
 
-        # Save to file
-        with open(self.history_file, "w") as f:
-            json.dump(data, f, indent=2)
+        # Save to file. A verdict that is already paid for must not be lost over this.
+        try:
+            with open(self.history_file, "w") as f:
+                json.dump(data, f, indent=2)
+        except OSError as e:
+            logger.error(f"Failed to save cost history: {e}")
+            return
 
         logger.debug(f"Saved {len(self.history)} cost records to {self.history_file}")
 
@@ -395,7 +409,11 @@ class CostTracker:
                 f"Loaded {len(self.history)} cost records from {self.history_file}"
             )
         except Exception as e:
-            logger.error(f"Failed to load cost history: {e}")
+            logger.error(
+                f"Failed to load cost history, so {self.history_file} is left as it is "
+                f"and new costs are not saved: {e}"
+            )
+            self.history_file = None
 
     def clear_session(self):
         """Clear current session costs."""

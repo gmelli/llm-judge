@@ -4,9 +4,65 @@ Base provider interface for LLM-as-Judge implementations.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from llm_judge.core.category import CategoryDefinition, Example
+
+
+class EvaluationError(RuntimeError):
+    """A provider did not produce a usable verdict.
+
+    Raised when the API call fails, the reply stops early, or the reply is not the
+    requested JSON. The original exception, if any, is the ``__cause__``.
+
+    Attributes:
+        provider: Provider name, such as "anthropic".
+        model: Model that was asked.
+    """
+
+    def __init__(self, message: str, provider: str, model: str):
+        super().__init__(message, provider, model)  # Keeps the error picklable
+        self.provider = provider
+        self.model = model
+
+    def __str__(self) -> str:
+        return f"{self.provider} ({self.model}): {self.args[0]}"
+
+
+def read_verdict(
+    data: Any, match_key: str = "category_match", scores_key: str = "scores"
+) -> Tuple[bool, float, Dict[str, float], str]:
+    """Read a model's JSON reply, refusing to fill in a missing verdict.
+
+    Args:
+        data: Parsed JSON reply.
+        match_key: Key that holds the yes/no verdict.
+        scores_key: Key that holds the property scores.
+
+    Returns:
+        Tuple of (category_match, confidence, scores, reasoning).
+
+    Raises:
+        ValueError: If the verdict, the confidence or a score is missing or malformed.
+    """
+    if not isinstance(data, dict):
+        raise ValueError(f"expected a JSON object, got {type(data).__name__}")
+    match = data.get(match_key)
+    if isinstance(match, str):  # The prompt also asks for "Yes/No"
+        match = {"yes": True, "true": True, "no": False, "false": False}.get(
+            match.strip().lower(), match
+        )
+    if not isinstance(match, bool):
+        raise ValueError(f"'{match_key}' must be true or false, got {match!r}")
+    scores = data.get(scores_key) or {}
+    if not isinstance(scores, dict):
+        raise ValueError(f"'{scores_key}' must be an object, got {scores!r}")
+    for name, value in [("confidence", data.get("confidence")), *scores.items()]:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"'{name}' must be a number, got {value!r}")
+        if not 0 <= value <= 1:
+            raise ValueError(f"'{name}' must be between 0 and 1, got {value}")
+    return match, data["confidence"], scores, str(data.get("reasoning") or "")
 
 
 @dataclass
@@ -53,21 +109,46 @@ class JudgeProvider(ABC):
 
     Attributes:
         model: The model identifier/name to use for evaluations.
-        temperature: Sampling temperature for LLM generation (0.0-1.0).
+        temperature: Sampling temperature, or None for the model's default.
         config: Additional configuration parameters passed during initialization.
     """
 
-    def __init__(self, model: str, temperature: float = 0.1, **kwargs):
+    def __init__(self, model: str, temperature: Optional[float] = None, **kwargs):
         """Initialize the judge provider.
 
         Args:
             model: The model identifier to use for evaluations.
-            temperature: Sampling temperature for generation (default 0.1 for determinism).
+            temperature: Sampling temperature. None uses the model's default.
             **kwargs: Additional provider-specific configuration parameters.
         """
         self.model = model
         self.temperature = temperature
         self.config = kwargs
+
+    def _usage(self, input_tokens: int, output_tokens: int) -> Dict[str, Any]:
+        """Describe the tokens and the cost in USD, in the form CostTracker reads.
+
+        Args:
+            input_tokens: Number of prompt tokens.
+            output_tokens: Number of generated tokens, thinking included.
+
+        Returns:
+            Usage dictionary with token counts and costs.
+        """
+        # Imported here because llm_judge.utils imports this module
+        from llm_judge.utils.cost_tracker import CostTracker
+
+        input_cost, output_cost, total_cost = CostTracker().calculate_cost(
+            self.model, input_tokens, output_tokens
+        )
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "input_cost": input_cost,
+            "output_cost": output_cost,
+            "total_cost": total_cost,
+        }
 
     @abstractmethod
     async def evaluate(
@@ -86,6 +167,9 @@ class JudgeProvider(ABC):
 
         Returns:
             ProviderResult with evaluation details
+
+        Raises:
+            EvaluationError: If the provider did not produce a usable verdict
         """
         pass
 
@@ -146,7 +230,7 @@ class JudgeProvider(ABC):
             "\nProvide your evaluation with:"
             "\n1. Whether the content matches the category (Yes/No)"
             "\n2. Confidence score (0-1)"
-            "\n3. Scores for each characteristic property"
+            "\n3. A score (0-1) for how well each characteristic property is met"
             "\n4. Brief reasoning for your judgment"
         )
 

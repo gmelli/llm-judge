@@ -4,10 +4,20 @@ Anthropic Claude provider implementation for LLM-as-Judge.
 
 import json
 import os
+import warnings
 from typing import Any, List, Optional
 
 from llm_judge.core.category import CategoryDefinition, Example
-from llm_judge.providers.base import JudgeProvider, ProviderResult
+from llm_judge.providers.base import (
+    EvaluationError,
+    JudgeProvider,
+    ProviderResult,
+    read_verdict,
+)
+
+# Current Claude models think before they answer, and thinking counts against this
+# limit. A tight limit can end the reply before the verdict.
+MAX_TOKENS = 16000
 
 
 class AnthropicProvider(JudgeProvider):
@@ -22,23 +32,27 @@ class AnthropicProvider(JudgeProvider):
 
     def __init__(
         self,
-        model: str = "claude-3-opus-20240229",
-        temperature: float = 0.1,
+        model: str = "claude-opus-5-6",
+        temperature: Optional[float] = None,
         api_key: Optional[str] = None,
         **kwargs,
     ):
         """Initialize Anthropic provider.
 
         Args:
-            model: Claude model to use (default "claude-3-opus-20240229").
-            temperature: Sampling temperature for generation.
+            model: Claude model to use (default "claude-opus-5-6").
+            temperature: Ignored, with a warning. Claude no longer accepts it.
             api_key: Anthropic API key. If None, reads from ANTHROPIC_API_KEY env var.
             **kwargs: Additional configuration parameters.
 
         Raises:
             ImportError: If the 'anthropic' package is not installed.
         """
-        super().__init__(model, temperature, **kwargs)
+        if temperature is not None:
+            warnings.warn(
+                "Claude no longer accepts a temperature; ignoring it.", stacklevel=2
+            )
+        super().__init__(model, None, **kwargs)
         # Try multiple environment variable names for compatibility
         self.api_key = (
             api_key
@@ -71,7 +85,7 @@ class AnthropicProvider(JudgeProvider):
             except ImportError as e:
                 raise ImportError(
                     "Anthropic provider requires 'anthropic' package. "
-                    "Install with: pip install llm-judge[providers]"
+                    "Install with: pip install anthropic"
                 ) from e
         return self._client
 
@@ -91,6 +105,9 @@ class AnthropicProvider(JudgeProvider):
 
         Returns:
             ProviderResult with evaluation details
+
+        Raises:
+            EvaluationError: If Claude did not produce a usable verdict
         """
         # Prepare the evaluation prompt
         prompt = self.prepare_prompt(content, category, examples)
@@ -102,69 +119,46 @@ Please provide your evaluation as a JSON object with this structure:
 {{
     "category_match": true/false,
     "confidence": 0.0-1.0,
-    "scores": {{"property_name": score, ...}},
+    "scores": {{"property_name": 0.0-1.0, ...}},
     "reasoning": "your explanation"
 }}"""
 
+        client = self.client  # A missing package or key raises here, as documented
+
         try:
-            # Call Anthropic API
-            response = self.client.messages.create(
+            response = client.messages.create(
                 model=self.model,
-                max_tokens=1000,
-                temperature=self.temperature,
+                max_tokens=MAX_TOKENS,
                 messages=[{"role": "user", "content": json_prompt}],
             )
+            if response.stop_reason in ("refusal", "max_tokens"):
+                raise ValueError(f"reply stopped early: {response.stop_reason}")
 
-            # Extract JSON from response
-            response_text = response.content[0].text if response.content else ""
-
-            # Try to parse JSON from the response
-            # Claude might include markdown formatting
-            json_start = response_text.find("{")
-            json_end = response_text.rfind("}") + 1
-            if json_start != -1 and json_end > json_start:
-                json_str = response_text[json_start:json_end]
-                result_data = json.loads(json_str)
-            else:
-                # Fallback if no JSON found
-                result_data = {
-                    "category_match": False,
-                    "confidence": 0.0,
-                    "scores": {},
-                    "reasoning": "Unable to parse response",
-                }
-
-            # Calculate token usage and cost
-            tokens_used = (
-                response.usage.input_tokens + response.usage.output_tokens
-                if hasattr(response, "usage")
-                else 0
+            # Current models think first, so the text is not always the first block
+            response_text = "".join(
+                block.text for block in response.content if block.type == "text"
             )
-            cost = self._calculate_cost(tokens_used)
-
-            return ProviderResult(
-                category_match=result_data.get("category_match", False),
-                confidence=result_data.get("confidence", 0.0),
-                scores=result_data.get("scores", {}),
-                reasoning=result_data.get("reasoning", ""),
-                raw_response=response_text,
-                model=self.model,
-                tokens_used=tokens_used,
-                cost=cost,
-            )
-
+            # Claude might wrap the JSON in prose or markdown
+            json_str = response_text[
+                response_text.find("{") : response_text.rfind("}") + 1
+            ]
+            match, confidence, scores, reasoning = read_verdict(json.loads(json_str))
         except Exception as e:
-            # Handle errors gracefully
-            return ProviderResult(
-                category_match=False,
-                confidence=0.0,
-                scores={},
-                reasoning=f"Evaluation failed: {str(e)}",
-                raw_response="",
-                model=self.model,
-                tokens_used=0,
-                cost=0.0,
-            )
+            raise EvaluationError(str(e), "anthropic", self.model) from e
+
+        usage = self._usage(response.usage.input_tokens, response.usage.output_tokens)
+        return ProviderResult(
+            category_match=match,
+            confidence=confidence,
+            scores=scores,
+            reasoning=reasoning,
+            raw_response=response_text,
+            model=self.model,
+            provider="anthropic",
+            tokens_used=usage["total_tokens"],
+            cost=usage["total_cost"],
+            metadata={"usage": usage},
+        )
 
     async def batch_evaluate(
         self,
@@ -187,25 +181,3 @@ Please provide your evaluation as a JSON object with this structure:
             result = await self.evaluate(content, category)
             results.append(result)
         return results
-
-    def _calculate_cost(self, tokens: int) -> float:
-        """
-        Calculate approximate cost based on token usage.
-
-        Args:
-            tokens: Number of tokens used
-
-        Returns:
-            Estimated cost in USD
-        """
-        # Approximate pricing (as of 2024)
-        # These should be updated based on current Anthropic pricing
-        pricing = {
-            "claude-3-opus-20240229": 0.015 / 1000,  # $0.015 per 1K tokens input
-            "claude-3-sonnet-20240229": 0.003 / 1000,  # $0.003 per 1K tokens
-            "claude-3-haiku-20240307": 0.00025 / 1000,  # $0.00025 per 1K tokens
-            "claude-2.1": 0.008 / 1000,  # $0.008 per 1K tokens
-        }
-
-        rate = pricing.get(self.model, 0.01 / 1000)
-        return tokens * rate

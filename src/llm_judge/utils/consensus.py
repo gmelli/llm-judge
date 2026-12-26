@@ -84,15 +84,17 @@ class ConsensusJudge:
 
         # Apply consensus strategy
         if self.consensus_mode == ConsensusMode.UNANIMOUS:
-            return self._unanimous_consensus(evaluations, category)
+            result = self._unanimous_consensus(evaluations, category)
         elif self.consensus_mode == ConsensusMode.MAJORITY:
-            return self._majority_vote(evaluations, category)
+            result = self._majority_vote(evaluations, category)
         elif self.consensus_mode == ConsensusMode.WEIGHTED:
-            return self._weighted_average(evaluations, category)
+            result = self._weighted_average(evaluations, category)
         elif self.consensus_mode == ConsensusMode.STRICT:
-            return self._strict_consensus(evaluations, category)
+            result = self._strict_consensus(evaluations, category)
         else:
             raise ValueError(f"Unknown consensus mode: {self.consensus_mode}")
+        result.evaluation_cost = sum(e.cost for e in evaluations)
+        return result
 
     def _unanimous_consensus(
         self, evaluations: List, category: CategoryDefinition
@@ -256,7 +258,8 @@ class ConsensusJudge:
 
         return EvaluationResult(
             category=category.name,
-            membership_score=agreement_ratio,
+            # A score above 0.5 means a match, so stay at 0.5 below 75% agreement
+            membership_score=agreement_ratio if matches else min(agreement_ratio, 0.5),
             property_scores=combined_scores,
             similar_examples=[],
             feedback=feedback,
