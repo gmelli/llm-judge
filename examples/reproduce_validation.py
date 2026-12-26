@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 """
-Reproduce the validation results from the LLM-as-Judge paper.
+Run the validation from the LLM-as-Judge paper again.
 
-This script generates the same synthetic test cases used in the validation
-and evaluates them to reproduce the ~82% accuracy result.
+This script generates the same kind of synthetic test cases used in the validation
+and evaluates them. The published ~82% accuracy was measured on Gemini 1.5 Flash,
+which has since been shut down, so a run today uses a different model.
 
 Usage:
     python reproduce_validation.py [--provider PROVIDER] [--num-samples NUM]
 
-Expected Results:
-    - Accuracy: 70-85% (depending on provider)
+Expected Results, based on Gemini 1.5 Flash (no current model has been validated):
+    - Accuracy: 70-85%
     - Baseline: 50-60% (word overlap heuristic)
     - Improvement: 15-30% over baseline
-    - Cost: ~$0.0001 per evaluation (Gemini Flash)
+    - Cost: ~$0.0001 per evaluation
 """
 
 import asyncio
 import random
 import argparse
+import sys
 from typing import Dict, List
 
 from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, PropertyType
@@ -401,23 +403,14 @@ async def run_validation(provider: str = "gemini", num_samples: int = 100):
     baseline_accuracy = calculate_baseline_accuracy(test_cases)
     print(f"✓ Baseline accuracy (word overlap): {baseline_accuracy:.1%}\n")
 
-    # Initialize Judge
+    # Initialize Judge with the provider's default model. Never fall back to the mock
+    # provider: its numbers are simulated, so they validate nothing.
     print(f"Initializing {provider} judge...")
     try:
-        if provider == "mock":
-            judge = Judge(provider="mock", temperature=0.1, track_costs=True)
-        else:
-            judge = Judge(
-                provider=provider,
-                model="gemini-1.5-flash" if provider == "gemini" else None,
-                temperature=0.1,
-                track_costs=True,
-            )
-        print(f"✓ Judge initialized\n")
-    except Exception as e:
-        print(f"✗ Failed to initialize: {e}")
-        print("Falling back to mock provider\n")
-        judge = Judge(provider="mock", temperature=0.1, track_costs=True)
+        judge = Judge(provider=provider, track_costs=True)
+    except (ImportError, ValueError) as e:
+        sys.exit(f"✗ Failed to initialize: {e}")
+    print(f"✓ Judge initialized\n")
 
     # Create evaluation category
     category = create_evaluation_category()

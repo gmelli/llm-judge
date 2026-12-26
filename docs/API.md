@@ -138,17 +138,17 @@ from llm_judge import Judge
 
 judge = Judge(
     provider="openai",  # or "anthropic", "gemini", "mock"
-    temperature=0.1,
+    temperature=None,
     consensus_mode=None,
     cache_enabled=True,
 )
 ```
 
 **Parameters:**
-- `provider` (Union[str, JudgeProvider, List[JudgeProvider]]): LLM provider(s)
-- `temperature` (float): Generation temperature (0-1)
+- `provider` (Union[str, JudgeProvider, List[JudgeProvider]]): LLM provider(s). A list holds provider instances, not names. Any other value raises `TypeError`. Without a provider, the mock provider invents the verdicts, and a warning says so
+- `temperature` (Optional[float]): Sampling temperature. The default, `None`, uses the model's own. Current OpenAI models reject any other value, and Claude ignores the setting with a warning
 - `consensus_mode` (Optional[ConsensusMode]): For multi-provider consensus
-- `cache_enabled` (bool): Enable result caching
+- `cache_enabled` (bool): Enable result caching. A result is stored by its text and the name of the category, so call `clear_cache()` after you change a category
 
 ### Methods
 
@@ -167,9 +167,11 @@ result = await judge.evaluate(
 
 **Returns:** `EvaluationResult`
 
+**Raises:** `EvaluationError` if a provider does not produce a usable verdict. See [Error Handling](#error-handling).
+
 #### compare()
 
-Compare two versions of content.
+Compare two versions of content. This never asks a model, whatever the provider is. It scores both texts locally, with the category's measurement functions and the word overlap with its examples.
 
 ```python
 comparison = await judge.compare(
@@ -181,9 +183,14 @@ comparison = await judge.compare(
 
 **Returns:** `ComparisonResult`
 
+Some measurement functions are placeholders that return the same value for every text, so `compare()` sees no change in these properties:
+- every property of a category loaded from a file
+- both properties of `safe_content`
+- `formality_score` in `academic_writing` and `technical_terms` in `technical_documentation`
+
 #### batch_evaluate()
 
-Evaluate multiple contents efficiently.
+Evaluate multiple contents. At most `max_concurrent` evaluations run at the same time. Calls to OpenAI, Claude and Gemini run one after another today, whatever the limit is.
 
 ```python
 results = await judge.batch_evaluate(
@@ -194,6 +201,20 @@ results = await judge.batch_evaluate(
 ```
 
 **Returns:** `List[EvaluationResult]`
+
+**Raises:** `EvaluationError` if any evaluation fails, after the others have finished. With the cache enabled, a second call repeats only the failed ones.
+
+#### get_cache_stats()
+
+**Returns:** A dictionary with the number of stored results (`size`), and of evaluations that the cache did (`hits`) and did not (`misses`) answer.
+
+#### get_cost_summary()
+
+**Returns:** A dictionary with the evaluations, tokens and cost of this session, in total and by provider and model. `get_cost_report()` returns a text for printing.
+
+Costs are estimates from a price table of December 2026. The cost of a model that is not in the table is a guess. For OpenAI and Claude, a warning is logged when that happens. For Gemini, the token counts are estimates too.
+
+The summary leaves out evaluations by several providers and by the mock provider. The `evaluation_cost` of a consensus result is the sum over its providers.
 
 ---
 
@@ -212,6 +233,7 @@ result.similar_examples     # List: Similar examples found
 result.feedback            # str: Human-readable feedback
 result.failed_properties   # List: Properties that failed
 result.passed_properties   # List: Properties that passed
+result.evaluation_cost     # float: Estimated cost in USD
 ```
 
 **Methods:**
@@ -236,41 +258,44 @@ comparison.recommendation         # str: Recommendation
 
 ### Built-in Providers
 
+The hosted providers need the `providers` extra: `pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge"`.
+
 #### OpenAIProvider
 
 ```python
-judge = Judge(provider="openai", model="gpt-4-turbo-preview")
+judge = Judge(provider="openai", model="gpt-6-luna")
 # Requires: OPENAI_API_KEY environment variable
 ```
 
 **Models:**
-- `gpt-4-turbo-preview`
-- `gpt-4`
-- `gpt-3.5-turbo`
+- `gpt-6-luna` (default)
+- `gpt-6.2-sol`
+- `gpt-6.3-astra`
 
 #### AnthropicProvider
 
 ```python
-judge = Judge(provider="anthropic", model="claude-3-opus-20240229")
+judge = Judge(provider="anthropic", model="claude-opus-5-6")
 # Requires: ANTHROPIC_API_KEY environment variable
 ```
 
 **Models:**
-- `claude-3-opus-20240229`
-- `claude-3-sonnet-20240229`
-- `claude-3-haiku-20240307`
+- `claude-opus-5-6` (default)
+- `claude-sonnet-5-6`
+- `claude-haiku-5-5`
 
 #### GeminiProvider
 
 ```python
-judge = Judge(provider="gemini", model="gemini-1.5-pro")
+judge = Judge(provider="gemini", model="gemini-3.5-flash-lite")
 # Requires: GOOGLE_API_KEY environment variable
 ```
 
 **Models:**
-- `gemini-1.5-pro`
-- `gemini-1.5-flash`
-- `gemini-1.0-pro`
+- `gemini-3.5-flash-lite` (default)
+- `gemini-3.8-flash`
+
+This provider uses the `google-generativeai` package, version 0.5.4 or later, which Google has not supported since 2025-11-30.
 
 #### MockProvider
 
@@ -286,6 +311,9 @@ Create custom providers by inheriting from `JudgeProvider`:
 from llm_judge.providers.base import JudgeProvider, ProviderResult
 
 class CustomProvider(JudgeProvider):
+    def __init__(self):
+        super().__init__(model="custom")
+
     async def evaluate(self, content, category, examples=None):
         # Your evaluation logic
         return ProviderResult(
@@ -293,9 +321,15 @@ class CustomProvider(JudgeProvider):
             confidence=0.95,
             scores={},
             reasoning="...",
-            model="custom",
+            raw_response="...",
+            model=self.model,
         )
+
+    async def batch_evaluate(self, contents, category):
+        return [await self.evaluate(content, category) for content in contents]
 ```
+
+When there is no usable verdict, raise `EvaluationError(message, provider, model)`. Do not return a result in its place.
 
 ---
 
@@ -318,9 +352,12 @@ ConsensusMode.STRICT     # 75%+ agreement
 
 ```python
 from llm_judge import Judge, ConsensusMode
+from llm_judge.providers.anthropic import AnthropicProvider
+from llm_judge.providers.gemini import GeminiProvider
+from llm_judge.providers.openai import OpenAIProvider
 
 judge = Judge(
-    providers=["openai", "anthropic", "gemini"],
+    provider=[OpenAIProvider(), AnthropicProvider(), GeminiProvider()],
     consensus_mode=ConsensusMode.MAJORITY,
 )
 ```
@@ -393,18 +430,30 @@ result = evaluator.compare_before_after(original, modified, category)
 
 ## Error Handling
 
-The library uses standard Python exceptions:
+A failure is never returned as a verdict. It raises:
 
 ```python
+from llm_judge import EvaluationError, Judge
+
 try:
+    judge = Judge(provider="gemini")
     result = await judge.evaluate(content, category)
-except ValueError as e:
-    print(f"Invalid input: {e}")
+except EvaluationError as e:
+    print(f"No verdict from {e.provider} ({e.model}): {e.__cause__}")
 except ImportError as e:
     print(f"Missing provider package: {e}")
-except Exception as e:
-    print(f"Evaluation failed: {e}")
+except ValueError as e:
+    print(f"Missing API key or unknown provider: {e}")
 ```
+
+- `EvaluationError`: the API call failed, the model refused, the reply stopped early, or the reply was not the requested JSON. A property score that is not a number from 0 to 1 counts as that too. `provider` and `model` name the judge that failed. The original error, if there is one, is the `__cause__`.
+- `ImportError`: the provider's package is not installed.
+- `ValueError`: the API key is missing, or the provider name is unknown.
+- `TypeError`: `provider` is not a name, a provider instance or a list of provider instances.
+
+For Gemini, a missing package or key raises when the provider is created. For OpenAI and Claude, it raises at the first evaluation.
+
+`batch_evaluate()` raises too, after the other evaluations have finished. With the cache enabled, a second call repeats only the failed ones.
 
 ---
 

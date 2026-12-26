@@ -17,7 +17,7 @@ Please be respectful and constructive in all interactions. We aim to maintain a 
 
 ### Suggesting Features
 
-- Open a discussion in [GitHub Discussions](https://github.com/gmelli/llm-judge/discussions)
+- Open an issue in the [issue tracker](https://github.com/gmelli/llm-judge/issues)
 - Describe the feature and its use case
 - Explain how it would benefit users
 
@@ -102,18 +102,11 @@ To add a new LLM provider:
 3. Implement required methods:
    - `evaluate()`
    - `batch_evaluate()`
-4. Add tests in `tests/providers/`
-5. Update documentation
+4. Raise `EvaluationError` when there is no usable verdict
+5. Add tests to `tests/test_providers.py`
+6. Update documentation
 
-Example structure:
-```python
-from llm_judge.providers.base import JudgeProvider, ProviderResult
-
-class YourProvider(JudgeProvider):
-    async def evaluate(self, content, category, examples=None):
-        # Your implementation
-        return ProviderResult(...)
-```
+For the code, see [Adding a New Provider](docs/DEVELOPMENT.md#adding-a-new-provider).
 
 ## Adding New Categories
 
@@ -126,23 +119,12 @@ To add new category definitions:
 
 ## Release Process
 
-Releases are automated via GitHub Actions when a new tag is pushed:
-
-```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-This triggers:
-1. Running all tests
-2. Building the package
-3. Publishing to PyPI
+Publishing a GitHub Release builds the package and uploads it to PyPI. This does not run the tests, which run on `main` and on pull requests. See [Creating a Release](docs/DEVELOPMENT.md#creating-a-release).
 
 ## Questions?
 
 Feel free to:
-- Open an issue for bugs
-- Start a discussion for questions
+- Open an issue for bugs and questions
 - Contact the maintainers
 
 Thank you for contributing!

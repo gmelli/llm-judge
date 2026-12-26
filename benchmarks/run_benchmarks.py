@@ -103,13 +103,11 @@ class BenchmarkRunner:
         """Initialize benchmark runner.
 
         Args:
-            judge: LLM-as-Judge instance (defaults to Gemini Flash)
+            judge: LLM-as-Judge instance (defaults to Gemini Flash-Lite)
             use_cache: Whether to cache evaluations
         """
         self.judge = judge or Judge(
             provider="gemini",
-            model="gemini-1.5-flash",
-            temperature=0.1,
             track_costs=True,
         )
         self.use_cache = use_cache
@@ -608,8 +606,7 @@ def main():
     )
     parser.add_argument(
         "--model",
-        default="gemini-1.5-flash",
-        help="LLM model to use for evaluation"
+        help="LLM model to use for evaluation (default: the provider's own default)"
     )
     parser.add_argument(
         "--provider",
@@ -629,12 +626,8 @@ def main():
     args = parser.parse_args()
 
     # Initialize judge
-    judge = Judge(
-        provider=args.provider,
-        model=args.model,
-        temperature=0.1,
-        track_costs=True,
-    )
+    options = {"model": args.model} if args.model else {}
+    judge = Judge(provider=args.provider, track_costs=True, **options)
 
     # Initialize runner
     runner = BenchmarkRunner(judge=judge)

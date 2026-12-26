@@ -20,12 +20,18 @@ Evaluating LLM output is one of the hardest problems in production AI. Human eva
 - **Comparison Evaluation**: Compare before/after content modifications
 - **Extensible Architecture**: Easy to add custom categories, providers, and evaluators
 - **Analytics & Monitoring**: Track evaluation metrics and costs
-- **Caching**: Intelligent caching for improved performance
+- **Caching**: A text that was already judged for a category is not sent again
 
 ## Installation
 
 ```bash
 pip install "llm-judge @ git+https://github.com/gmelli/llm-judge"
+```
+
+The plain install has no provider SDKs. To judge with OpenAI, Claude or Gemini, install the `providers` extra:
+
+```bash
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge"
 ```
 
 For development installation with all providers:
@@ -39,6 +45,7 @@ pip install "llm-judge[all] @ git+https://github.com/gmelli/llm-judge"
 ### Basic Usage
 
 ```python
+import asyncio
 from llm_judge import Judge, CategoryRegistry
 
 # Load built-in categories
@@ -47,22 +54,30 @@ registry = CategoryRegistry()
 # Get a specific category
 academic_category = registry.get("academic_writing")
 
-# Initialize judge with a provider
-judge = Judge(provider="openai", temperature=0.1)
+# Initialize judge with a provider (this one reads OPENAI_API_KEY)
+judge = Judge(provider="openai")
 
 # Evaluate content
 content = "This study examines the impact of climate change on biodiversity..."
-result = await judge.evaluate(content, academic_category)
 
-print(f"Matches category: {result.matches_category}")
-print(f"Confidence: {result.confidence:.2f}")
-print(f"Feedback: {result.feedback}")
+async def main():
+    result = await judge.evaluate(content, academic_category)
+
+    print(f"Matches category: {result.matches_category}")
+    print(f"Confidence: {result.confidence:.2f}")
+    print(f"Feedback: {result.feedback}")
+
+asyncio.run(main())
 ```
+
+In a notebook, replace the last line with `await main()`. The snippets below use `await` directly in the same way. In a script, put them inside `main()`.
+
+If the provider fails or its reply holds no usable verdict, `evaluate()` raises `EvaluationError`. See [Error Handling](docs/API.md#error-handling).
 
 ### Defining Custom Categories
 
 ```python
-from llm_judge import CategoryDefinition, CharacteristicProperty, PropertyType
+from llm_judge import CategoryDefinition, CharacteristicProperty, PropertyType, Range
 
 # Define a custom category for wiki articles
 wiki_stub = CategoryDefinition(
@@ -97,18 +112,23 @@ result = await judge.evaluate(article_text, wiki_stub)
 
 ```python
 from llm_judge import Judge, ConsensusMode
+from llm_judge.providers.anthropic import AnthropicProvider
+from llm_judge.providers.gemini import GeminiProvider
+from llm_judge.providers.openai import OpenAIProvider
 
 # Use multiple providers with consensus
 judge = Judge(
-    providers=["gpt-4", "claude-3", "gemini-pro"],
+    provider=[OpenAIProvider(), AnthropicProvider(), GeminiProvider()],
     consensus_mode=ConsensusMode.MAJORITY
 )
 
 # Evaluate with consensus
-result = await judge.evaluate(content, category)
+result = await judge.evaluate(content, academic_category)
 print(f"Agreement: {result.metadata['agreement']}")
 print(f"Positive votes: {result.metadata['positive_votes']}")
 ```
+
+If one of the providers fails, `evaluate()` raises `EvaluationError`. A failed judge is not counted as a vote.
 
 ### Content Comparison
 
@@ -125,11 +145,13 @@ print(f"Improved properties: {comparison.improved_properties}")
 print(f"Still needed: {comparison.missing_properties}")
 ```
 
+`compare()` never asks a model. It uses the category's `measurement_function`s and the word overlap with its examples. See [compare()](docs/API.md#compare).
+
 ### Batch Evaluation
 
 ```python
-# Evaluate multiple contents efficiently
-contents = [content1, content2, content3, ...]
+# Evaluate multiple contents
+contents = [content1, content2, content3]
 results = await judge.batch_evaluate(
     contents,
     category=safe_content_category,
@@ -140,19 +162,23 @@ for content, result in zip(contents, results):
     print(f"Content {content[:50]}... -> {result.matches_category}")
 ```
 
+Calls to OpenAI, Claude and Gemini run one after another today, so `max_concurrent` does not make them faster.
+
 ## Performance
 
 Based on validation with synthetic test cases designed to test specific capabilities:
 
 - **Accuracy**: 82% on binary classification tasks
 - **Improvement**: +24% over word-overlap baseline
-- **Precision**: 100% on hallucination detection
+- **Errors**: No bad summary was accepted, and 36% of the good ones were rejected
 - **Cost**: $0.0001 per evaluation (Gemini 1.5 Flash)
 - **Speed**: 1-2 seconds per evaluation
 - **Dataset**: 100 synthetic test cases ([reproduce](examples/reproduce_validation.py))
 - **Full Report**: [Validation methodology and results](validation/FINAL_VALIDATION_REPORT.md)
 
-To reproduce these results:
+These numbers were measured on Gemini 1.5 Flash, which has since been shut down. The current default models have not been validated. The OpenAI and Gemini defaults each completed one live evaluation on 2026-12-25. Claude has been tested only against a local stand-in for its API.
+
+To run the validation again:
 ```bash
 python examples/reproduce_validation.py --provider gemini --num-samples 100
 ```
@@ -161,13 +187,11 @@ python examples/reproduce_validation.py --provider gemini --num-samples 100
 
 ### Built-in Categories
 
-The library comes with several built-in category types:
+The library comes with three built-in categories:
 
-- **Academic Writing**: Formal academic content with citations
-- **Technical Documentation**: Technical docs with code examples
-- **Safe Content**: Content safe for all audiences
-- **Creative Writing**: Fiction, poetry, creative content
-- **Wiki Articles**: Various Wikipedia article types
+- `academic_writing`: Formal academic content with citations
+- `technical_documentation`: Technical docs with code examples
+- `safe_content`: Content safe for all audiences
 
 ### Loading Categories from Files
 
@@ -215,6 +239,9 @@ academic_writing:
 from llm_judge import JudgeProvider, ProviderResult
 
 class CustomProvider(JudgeProvider):
+    def __init__(self):
+        super().__init__(model="custom-model")
+
     async def evaluate(self, content, category, examples=None):
         # Your custom evaluation logic
         return ProviderResult(
@@ -222,8 +249,12 @@ class CustomProvider(JudgeProvider):
             confidence=0.95,
             scores={"property1": 0.8},
             reasoning="Custom evaluation logic",
-            model="custom-model",
+            raw_response="...",
+            model=self.model,
         )
+
+    async def batch_evaluate(self, contents, category):
+        return [await self.evaluate(content, category) for content in contents]
 
 # Use custom provider
 judge = Judge(provider=CustomProvider())
@@ -246,6 +277,7 @@ def measure_readability(content: str) -> float:
 CharacteristicProperty(
     name="citations",
     property_type=PropertyType.NECESSARY,
+    formal_definition="At least 5 citations",
     measurement_function=count_citations,
     threshold=5,
 )
@@ -255,7 +287,7 @@ CharacteristicProperty(
 
 ```python
 # Enable caching (default)
-judge = Judge(cache_enabled=True)
+judge = Judge(provider="openai", cache_enabled=True)
 
 # Clear cache when needed
 judge.clear_cache()
@@ -311,6 +343,5 @@ If you use this library in your research, please cite:
 
 ## Support
 
-- Documentation: [https://gmelli.github.io/llm-judge](https://gmelli.github.io/llm-judge)
-- Issues: [GitHub Issues](https://github.com/gmelli/llm-judge/issues)
-- Discussions: [GitHub Discussions](https://github.com/gmelli/llm-judge/discussions)# Reviewed: Sat Sep 27 20:19:26 PDT 2025
+- Documentation: [docs folder](https://github.com/gmelli/llm-judge/tree/main/docs)
+- Bugs, questions and ideas: [GitHub Issues](https://github.com/gmelli/llm-judge/issues)

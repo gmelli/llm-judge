@@ -7,6 +7,7 @@ like CNN/DailyMail or XSum, demonstrating value beyond ROUGE scores.
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import pandas as pd
 import numpy as np
@@ -138,6 +139,12 @@ class SummarizationEvaluator:
         )
 
 
+def raw_score(result, property_name: str) -> float:
+    """Score of one property, or 0 if it was not scored."""
+    score = result.property_scores.get(property_name)
+    return score.raw_score if score else 0
+
+
 async def evaluate_summary_batch(
     judge: Judge,
     articles: List[str],
@@ -186,9 +193,9 @@ async def evaluate_summary_batch(
             'summary_id': i,
             'quality_score': quality_result.membership_score,
             'quality_match': quality_result.matches_category,
-            'factual_accuracy': quality_result.property_scores.get('factual_accuracy', {}).get('raw_score', 0),
-            'coherence': quality_result.property_scores.get('coherence', {}).get('raw_score', 0),
-            'coverage': quality_result.property_scores.get('key_point_coverage', {}).get('raw_score', 0),
+            'factual_accuracy': raw_score(quality_result, 'factual_accuracy'),
+            'coherence': raw_score(quality_result, 'coherence'),
+            'coverage': raw_score(quality_result, 'key_point_coverage'),
             'hallucination_free': hallucination_result.matches_category,
             'hallucination_score': hallucination_result.membership_score,
             'word_count': len(summary.split()),
@@ -259,8 +266,6 @@ async def evaluate_model_outputs(
     # Initialize judge (use real provider for production)
     judge = Judge(
         provider="gemini",
-        model="gemini-1.5-flash",
-        temperature=0.1,
         track_costs=True,
     )
 
@@ -408,7 +413,7 @@ async def main():
     """Run evaluation on summarization models."""
     # Example: Evaluate different models
     models_to_evaluate = [
-        "gpt-3.5-turbo",
+        "gpt-6-luna",
         "llama-2-7b",
         "t5-base",
     ]

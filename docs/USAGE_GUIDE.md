@@ -58,11 +58,16 @@ asyncio.run(main())
 
 ### For Jupyter Notebooks
 
-```python
-import nest_asyncio
-nest_asyncio.apply()
+In a notebook, use `await` directly, without `main()` and `asyncio.run()`. The snippets below are written that way:
 
-# Then use await directly in cells
+```python
+from llm_judge import Judge, CategoryRegistry
+
+registry = CategoryRegistry()
+category = registry.get("academic_writing")
+judge = Judge(provider="mock")
+
+content = "Your text to evaluate..."
 result = await judge.evaluate(content, category)
 ```
 
@@ -193,34 +198,41 @@ category.add_negative_example(Example(
 ### Single Provider Evaluation
 
 ```python
-judge = Judge(provider="openai", model="gpt-4-turbo-preview")
+judge = Judge(provider="openai", model="gpt-6-luna")
 result = await judge.evaluate(content, category)
 ```
 
 ### Multi-Provider Consensus
 
 ```python
-from llm_judge import ConsensusMode
+from llm_judge import ConsensusJudge, ConsensusMode
+from llm_judge.providers.anthropic import AnthropicProvider
+from llm_judge.providers.gemini import GeminiProvider
+from llm_judge.providers.openai import OpenAIProvider
 
 # Majority vote
 judge = Judge(
-    providers=["openai", "anthropic", "gemini"],
+    provider=[OpenAIProvider(), AnthropicProvider(), GeminiProvider()],
     consensus_mode=ConsensusMode.MAJORITY
 )
 
 # Unanimous agreement required
 judge = Judge(
-    providers=["openai", "anthropic"],
+    provider=[OpenAIProvider(), AnthropicProvider()],
     consensus_mode=ConsensusMode.UNANIMOUS
 )
 
-# Weighted consensus
-judge = Judge(
-    providers=["openai", "anthropic", "gemini"],
+# Weighted consensus: Judge weighs all providers equally, ConsensusJudge takes weights
+weighted_judge = ConsensusJudge(
+    [OpenAIProvider(), AnthropicProvider(), GeminiProvider()],
     consensus_mode=ConsensusMode.WEIGHTED,
     weights=[0.5, 0.3, 0.2]  # OpenAI gets 50% weight
 )
 ```
+
+`ConsensusJudge` has only `evaluate()`. It has no cache, no cost tracking, and no `compare()` or `batch_evaluate()`.
+
+If one of the providers fails, `evaluate()` raises `EvaluationError`. A failed judge is not counted as a vote.
 
 ### Content Comparison
 
@@ -236,21 +248,24 @@ print(f"Improvement: {comparison.progress_percentage:.1f}%")
 print(f"Better properties: {comparison.improved_properties}")
 ```
 
+`compare()` never asks a model. It uses the category's measurement functions and the word overlap with its examples. For a category loaded from a file, only the word overlap can change, so the recommendation means little. See [compare()](API.md#compare).
+
 ### Batch Processing
 
 ```python
-contents = ["text1", "text2", "text3", ...]
+contents = ["text1", "text2", "text3"]
 
-# Process with concurrency control
 results = await judge.batch_evaluate(
     contents,
     category,
-    max_concurrent=5  # Process 5 at a time
+    max_concurrent=5  # At most 5 at a time
 )
 
 for content, result in zip(contents, results):
     print(f"{content[:30]}... -> {result.matches_category}")
 ```
+
+Calls to OpenAI, Claude and Gemini run one after another today, so a batch takes as long as a loop, whatever `max_concurrent` is. The limit matters for custom providers that await their calls.
 
 ## Provider Configuration
 
@@ -274,33 +289,43 @@ os.environ["OPENAI_API_KEY"] = "sk-..."
 
 ```python
 # OpenAI
-judge = Judge(provider="openai", model="gpt-4")  # or "gpt-3.5-turbo"
+judge = Judge(provider="openai", model="gpt-6.2-sol")  # default: "gpt-6-luna"
 
 # Anthropic
-judge = Judge(provider="anthropic", model="claude-3-opus-20240229")
+judge = Judge(provider="anthropic", model="claude-sonnet-5-6")  # default: "claude-opus-5-6"
 
 # Google
-judge = Judge(provider="gemini", model="gemini-1.5-pro")
+judge = Judge(provider="gemini", model="gemini-3.8-flash")  # default: "gemini-3.5-flash-lite"
 ```
+
+Providers shut models down. A model that is gone raises `EvaluationError`.
 
 ### Temperature Control
 
-```python
-# Lower = more consistent (0.0-0.3 recommended for evaluation)
-judge = Judge(provider="openai", temperature=0.1)
+Leave the temperature unset. The model then uses its own default:
 
-# Higher = more creative (not recommended for evaluation)
-judge = Judge(provider="openai", temperature=0.8)
+```python
+judge = Judge(provider="openai")
 ```
+
+A temperature that you set is handled differently by each provider:
+
+- **OpenAI**: sent as given. Current models accept only their default, so any other value raises `EvaluationError`.
+- **Claude**: ignored, with a warning. Claude no longer accepts a temperature.
+- **Gemini**: sent as given.
 
 ## Best Practices
 
 ### 1. Property Design
 
 ```python
+import re
+
 # Good: Measurable and specific
 CharacteristicProperty(
     name="citation_count",
+    property_type=PropertyType.NECESSARY,
+    formal_definition="At least 5 numbered citations",
     measurement_function=lambda c: len(re.findall(r'\[\d+\]', c)),
     threshold=5,
 )
@@ -308,6 +333,8 @@ CharacteristicProperty(
 # Bad: Vague and subjective
 CharacteristicProperty(
     name="good_writing",
+    property_type=PropertyType.NECESSARY,
+    formal_definition="The text is well written",
     measurement_function=lambda c: True,  # Too simplistic
     threshold=True,
 )
@@ -333,14 +360,18 @@ scientific = CategoryDefinition(
 ### 3. Error Handling
 
 ```python
+from llm_judge import EvaluationError
+
 try:
     result = await judge.evaluate(content, category)
-except ValueError as e:
-    logger.error(f"Invalid input: {e}")
-except Exception as e:
-    logger.error(f"Evaluation failed: {e}")
+except EvaluationError as e:
+    logger.error(f"No verdict from {e.provider} ({e.model}): {e.__cause__}")
     # Use fallback logic
 ```
+
+A failure is not a "no match", so do not record it as one. A missing package raises `ImportError` and a missing key raises `ValueError`. Both need a change to the setup, not a fallback.
+
+`batch_evaluate()` raises too, after the other evaluations have finished. With the cache enabled, a second call repeats only the failed ones.
 
 ### 4. Caching Strategy
 
@@ -356,6 +387,8 @@ print(f"Cache hits: {stats['hits']}")
 judge.clear_cache()
 ```
 
+A result is stored by its text and the name of the category. Clear the cache after you change a category.
+
 ## Common Use Cases
 
 ### Content Moderation
@@ -370,20 +403,18 @@ async def moderate_content(text):
     return "Content approved"
 ```
 
-### Quality Assessment
+### Finding Matching Categories
 
 ```python
-async def assess_quality(article):
-    categories = ["stub", "good", "featured"]
+async def matching_categories(article):
     scores = {}
 
-    for cat_name in categories:
-        category = registry.get(cat_name)
-        result = await judge.evaluate(article, category)
-        scores[cat_name] = result.membership_score
+    for name in registry.list_categories():
+        result = await judge.evaluate(article, registry.get(name))
+        if result.matches_category:
+            scores[name] = result.membership_score
 
-    best_category = max(scores, key=scores.get)
-    return best_category, scores
+    return scores
 ```
 
 ### A/B Testing
@@ -418,63 +449,36 @@ async def monitor_content_quality(contents, category, threshold=0.7):
 
 ## Performance Optimization
 
-### 1. Batch Processing
-
-```python
-# Instead of:
-for content in contents:
-    result = await judge.evaluate(content, category)
-
-# Do:
-results = await judge.batch_evaluate(contents, category)
-```
-
-### 2. Caching
+### 1. Caching
 
 ```python
 # Enable caching for repeated content
-judge = Judge(cache_enabled=True)
+judge = Judge(provider="openai", cache_enabled=True)
 
 # Pre-warm cache with common evaluations
 common_contents = load_common_contents()
 await judge.batch_evaluate(common_contents, category)
 ```
 
-### 3. Provider Selection
+### 2. Provider Selection
 
 ```python
-# For speed: Use Gemini Flash or GPT-3.5
-fast_judge = Judge(provider="gemini", model="gemini-1.5-flash")
+# For speed: Use Gemini Flash-Lite or GPT-6 Luna
+fast_judge = Judge(provider="gemini", model="gemini-3.5-flash-lite")
 
-# For accuracy: Use GPT-4 or Claude Opus
-accurate_judge = Judge(provider="openai", model="gpt-4")
+# For accuracy: Use GPT-6.3 Astra or Claude Opus
+accurate_judge = Judge(provider="anthropic", model="claude-opus-5-6")
 
 # Tiered approach
 async def tiered_evaluation(content, category):
     # Quick check with fast model
     fast_result = await fast_judge.evaluate(content, category)
 
-    # If borderline, verify with accurate model
-    if 0.4 < fast_result.membership_score < 0.6:
+    # If unsure, verify with accurate model
+    if fast_result.confidence < 0.7:
         return await accurate_judge.evaluate(content, category)
 
     return fast_result
-```
-
-### 4. Async Concurrency
-
-```python
-import asyncio
-
-async def evaluate_many(contents, categories):
-    tasks = []
-    for content in contents:
-        for category in categories:
-            tasks.append(judge.evaluate(content, category))
-
-    # Run all evaluations concurrently
-    results = await asyncio.gather(*tasks)
-    return results
 ```
 
 ## Troubleshooting
@@ -483,7 +487,7 @@ async def evaluate_many(contents, categories):
 
 #### Import Errors
 ```python
-# Error: No module named 'openai'
+# Error: OpenAI provider requires 'openai' package
 # Solution: Install provider dependencies
 pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge"
 ```
@@ -501,18 +505,24 @@ judge = Judge(provider="openai", api_key="your-key")
 
 #### Async Issues in Jupyter
 ```python
-# Error: RuntimeError: This event loop is already running
-# Solution: Use nest_asyncio
-import nest_asyncio
-nest_asyncio.apply()
+# Error: asyncio.run() cannot be called from a running event loop
+# Solution: Use await directly
+result = await judge.evaluate(content, category)
 ```
 
 #### Rate Limiting
 ```python
 # Implement exponential backoff
-from tenacity import retry, wait_exponential
+from llm_judge import EvaluationError
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-@retry(wait=wait_exponential(multiplier=1, min=4, max=10))
+# Without a limit, an error that never goes away is retried forever
+@retry(
+    retry=retry_if_exception_type(EvaluationError),
+    stop=stop_after_attempt(5),
+    wait=wait_exponential(multiplier=1, min=4, max=10),
+    reraise=True,
+)
 async def evaluate_with_retry(content, category):
     return await judge.evaluate(content, category)
 ```
@@ -527,7 +537,7 @@ logging.basicConfig(level=logging.DEBUG)
 
 # Check what's happening
 result = await judge.evaluate(content, category)
-print(f"Model used: {result.metadata.get('model_used')}")
+print(f"Model used: {result.model_used}")
 print(f"Tokens: {result.metadata.get('tokens_used')}")
 print(f"Cost: ${result.evaluation_cost:.4f}")
 ```
@@ -543,6 +553,7 @@ print(f"Evaluation took: {time.time() - start:.2f} seconds")
 
 # Check cache performance
 stats = judge.get_cache_stats()
-hit_rate = stats['hits'] / (stats['hits'] + stats['misses'])
-print(f"Cache hit rate: {hit_rate:.2%}")
+lookups = stats['hits'] + stats['misses']
+if lookups:
+    print(f"Cache hit rate: {stats['hits'] / lookups:.2%}")
 ```

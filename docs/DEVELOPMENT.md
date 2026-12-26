@@ -44,11 +44,12 @@ llm-judge/
 │   │   ├── gemini.py       # Google Gemini implementation
 │   │   └── mock.py         # Mock provider for testing
 │   └── utils/              # Utilities
-│       └── consensus.py    # Consensus mechanisms
+│       ├── consensus.py    # Consensus mechanisms
+│       └── cost_tracker.py # Cost estimates
 ├── tests/                  # Test suite
-│   ├── unit/              # Unit tests
-│   ├── integration/       # Integration tests
-│   └── fixtures/          # Test fixtures
+│   ├── conftest.py        # Local stand-in for the provider APIs
+│   ├── test_basic.py      # Categories, registry and mock judge
+│   └── test_providers.py  # Providers, cache, costs and consensus
 ├── examples/              # Example code
 ├── docs/                  # Documentation
 └── pyproject.toml         # Package configuration
@@ -140,13 +141,10 @@ pytest
 pytest --cov=llm_judge --cov-report=html
 
 # Run specific test file
-pytest tests/unit/test_category.py
+pytest tests/test_basic.py
 
 # Run with verbose output
 pytest -v
-
-# Run only fast tests (skip integration)
-pytest -m "not integration"
 ```
 
 ### Writing Tests
@@ -154,7 +152,7 @@ pytest -m "not integration"
 #### Unit Test Example
 
 ```python
-# tests/unit/test_category.py
+# tests/test_basic.py
 import pytest
 from llm_judge import CategoryDefinition, CharacteristicProperty, PropertyType
 
@@ -196,36 +194,13 @@ async def test_async_evaluation():
     # ... test async code
 ```
 
-#### Integration Test Example
+#### Provider Tests
 
-```python
-# tests/integration/test_providers.py
-import pytest
-import os
-from llm_judge import Judge, CategoryRegistry
-
-
-@pytest.mark.integration
-@pytest.mark.skipif(
-    not os.getenv("OPENAI_API_KEY"),
-    reason="OpenAI API key not set"
-)
-async def test_openai_provider():
-    """Test OpenAI provider integration."""
-    judge = Judge(provider="openai", model="gpt-3.5-turbo")
-    registry = CategoryRegistry()
-    category = registry.get("academic_writing")
-
-    result = await judge.evaluate(
-        "This is a test academic paper.",
-        category
-    )
-
-    assert result is not None
-    assert 0 <= result.membership_score <= 1
-```
+The tests in `tests/test_providers.py` run the real OpenAI and Anthropic SDKs against a local stand-in server, the `fake_api` fixture in `tests/conftest.py`. They need the `providers` extra but no API key. Without the extra they are skipped. No test calls a real provider.
 
 ### Test Fixtures
+
+Put shared fixtures in `tests/conftest.py`, for example:
 
 ```python
 # tests/conftest.py
@@ -266,8 +241,9 @@ def mock_judge():
 
 ```python
 # src/llm_judge/providers/newprovider.py
+import os
 from typing import List, Optional, Any
-from llm_judge.providers.base import JudgeProvider, ProviderResult
+from llm_judge.providers.base import EvaluationError, JudgeProvider, ProviderResult
 from llm_judge.core.category import CategoryDefinition, Example
 
 
@@ -277,7 +253,7 @@ class NewProvider(JudgeProvider):
     def __init__(
         self,
         model: str = "default-model",
-        temperature: float = 0.1,
+        temperature: Optional[float] = None,
         api_key: Optional[str] = None,
         **kwargs: Any,
     ):
@@ -291,8 +267,12 @@ class NewProvider(JudgeProvider):
         examples: Optional[List[Example]] = None,
     ) -> ProviderResult:
         """Implement evaluation logic."""
-        # Your implementation
-        ...
+        try:
+            # Your implementation
+            ...
+        except Exception as e:
+            # Never return a result in place of a verdict
+            raise EvaluationError(str(e), "newprovider", self.model) from e
 
     async def batch_evaluate(
         self,
@@ -317,7 +297,7 @@ provider_map = {
 3. Add tests:
 
 ```python
-# tests/unit/test_newprovider.py
+# tests/test_newprovider.py
 import pytest
 from llm_judge.providers.newprovider import NewProvider
 
@@ -429,7 +409,7 @@ logging.basicConfig(
 
 ### GitHub Actions
 
-The CI pipeline runs on every push and PR:
+The CI pipeline runs on every push to `main` and on every pull request to `main`:
 
 ```yaml
 # .github/workflows/ci.yml
@@ -467,37 +447,35 @@ git commit -m "chore: bump version to X.Y.Z"
 
 ### Creating a Release
 
-1. Create and push a tag:
+1. Check that CI passed on `main`. Publishing does not run the tests.
+
+2. Create and push a tag. This alone publishes nothing:
 
 ```bash
 git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-2. GitHub Actions will automatically:
-   - Run tests
-   - Build the package
-   - Publish to PyPI (if PYPI_API_TOKEN is set)
-
-3. Create GitHub Release:
+3. Publish a GitHub Release:
    - Go to GitHub releases page
    - Click "Create release"
    - Select the tag
    - Add release notes from CHANGELOG
+
+GitHub Actions then builds the package and uploads it to PyPI. The upload needs the `PYPI_API_TOKEN` secret.
 
 ## Benchmarking
 
 ### Performance Testing
 
 ```python
-# benchmarks/test_performance.py
 import time
 import asyncio
 from llm_judge import Judge, CategoryRegistry
 
 
 async def benchmark_evaluation():
-    judge = Judge(provider="mock")
+    judge = Judge(provider="mock", cache_enabled=False)
     registry = CategoryRegistry()
     category = registry.get("academic_writing")
 
@@ -580,7 +558,6 @@ Before submitting a PR:
 
 ## Getting Help
 
-- **Issues**: [GitHub Issues](https://github.com/gmelli/llm-judge/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/gmelli/llm-judge/discussions)
+- **Bugs and questions**: [GitHub Issues](https://github.com/gmelli/llm-judge/issues)
 - **Documentation**: [API Reference](./API.md)
 - **Examples**: [examples/](../examples/)

@@ -10,6 +10,8 @@ The validation results (82% accuracy, 24% improvement over baseline) were obtain
 - Avoid dataset licensing issues
 - Enable rapid iteration
 
+They were measured on Gemini 1.5 Flash, which has since been shut down. No current model has been validated, so a run today may give different numbers.
+
 ## Validation Phases Explained
 
 ### Phase 1-3: Basic Functionality (10-40 test cases)
@@ -36,20 +38,20 @@ The validation results (82% accuracy, 24% improvement over baseline) were obtain
 
 ```python
 # Install the library
-pip install "llm-judge @ git+https://github.com/gmelli/llm-judge"
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge"
 
-# Run the Phase 4 validation script
-python validation/phase4_hundred_cases.py
+# Run the validation script, from a clone of the repository
+python examples/reproduce_validation.py --provider gemini --num-samples 100
 
-# This generates 100 synthetic test cases and evaluates them
-# Expected output: ~82% accuracy, ~$0.01 cost
+# This generates about 100 synthetic test cases and evaluates them
+# Published result: ~82% accuracy, ~$0.01 cost
 ```
 
 ### Option 2: Evaluate on Real Benchmark Datasets
 
 #### Step 1: Install Dependencies
 ```bash
-pip install "llm-judge @ git+https://github.com/gmelli/llm-judge" datasets rouge-score
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge" datasets rouge-score
 ```
 
 #### Step 2: Load a Real Dataset
@@ -93,8 +95,6 @@ async def evaluate_dataset():
     # Initialize Judge
     judge = Judge(
         provider="gemini",
-        model="gemini-1.5-flash",
-        temperature=0.1,
         track_costs=True,
     )
 
@@ -212,11 +212,11 @@ test_cases = [
 
 ## Expected Results
 
-When running on synthetic test cases similar to ours:
+On synthetic test cases similar to ours, based on the runs with Gemini 1.5 Flash:
 - **Binary Classification**: 70-85% accuracy expected
 - **Hallucination Detection**: 90-100% accuracy on clear cases
 - **Baseline Comparison**: 15-30% improvement over word-overlap
-- **Cost**: ~$0.0001 per evaluation with Gemini Flash
+- **Cost**: ~$0.0001 per evaluation with Gemini 1.5 Flash
 
 ## Cost Optimization Tips
 
@@ -225,12 +225,7 @@ When running on synthetic test cases similar to ours:
    judge = Judge(provider="gemini", cache_enabled=True)
    ```
 
-2. **Batch Processing**: Process multiple examples together
-   ```python
-   results = await judge.batch_evaluate(contents, category)
-   ```
-
-3. **Start Small**: Test with 100 examples before scaling
+2. **Start Small**: Test with 100 examples before scaling
    ```python
    dataset = load_dataset("cnn_dailymail", split="test[:100]")
    ```

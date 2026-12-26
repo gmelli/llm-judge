@@ -13,7 +13,7 @@ LLM-as-Judge provides complementary value by evaluating:
 3. **Semantic Quality**: Recognizes good paraphrasing with low n-gram overlap
 4. **Relevance**: Assesses information salience and completeness
 
-## Key Findings from Validation Studies
+## Comparison with ROUGE/BLEU
 
 ### Where LLM-as-Judge Excels
 
@@ -24,9 +24,9 @@ LLM-as-Judge provides complementary value by evaluating:
 | Coherence Issues | ❌ Can't evaluate flow | ✅ Detects fragmented text | "AI features. Company has. Products." |
 | Factual Accuracy | ❌ Only surface overlap | ✅ Verifies against source | Checks if facts match source |
 
-### Correlation Analysis
+### Reading Both Scores
 
-Our studies show moderate correlation (0.4-0.6) between ROUGE and LLM-as-Judge quality scores, indicating they measure different aspects:
+ROUGE and LLM-as-Judge measure different aspects:
 
 - **High ROUGE + Low LLM Score**: Often indicates hallucination or coherence issues
 - **Low ROUGE + High LLM Score**: Usually good abstractive summarization
@@ -47,38 +47,50 @@ Our studies show moderate correlation (0.4-0.6) between ROUGE and LLM-as-Judge q
 
 ### Cost-Benefit Analysis
 
-Using Gemini Flash for evaluation:
-- **Cost**: ~$0.0003 per evaluation
-- **Speed**: ~200ms per evaluation
-- **Benefit**: Catches critical errors ROUGE/BLEU miss
+The [validation](../validation/FINAL_VALIDATION_REPORT.md) measured this with Gemini 1.5 Flash on short synthetic texts:
+- **Cost**: ~$0.0001 per evaluation
+- **Speed**: 1-2 seconds per evaluation
 
-For 10,000 evaluations:
+That model has since been shut down, so a run today uses a different model. Longer texts cost more.
+
+For 10,000 evaluations at that price:
 - Traditional metrics only: Fast but miss semantic issues
-- LLM-as-Judge only: $3, comprehensive but no n-gram baseline
-- **Both (recommended)**: $3, complete picture of quality
+- LLM-as-Judge only: $1, comprehensive but no n-gram baseline
+- **Both (recommended)**: $1, complete picture of quality
 
 ## Running the Validation
 
+Install what the scripts need, and run them in the `examples` folder of a clone of this repository:
+
+```bash
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge" scipy pandas rouge-score nltk datasets
+```
+
 ### Quick Demo
-```python
-# Run validation study comparing metrics
+```bash
+# Compare the metrics on four built-in samples
 python nlg_validation_study.py
 ```
 
+This demo uses the mock provider. Its judge scores are simulated, so its correlations mean nothing.
+
 ### Real Dataset Evaluation
-```python
-# Evaluate on CNN/DailyMail dataset
-python evaluate_summarization.py --dataset cnn_dailymail --samples 100
+```bash
+# Judge 50 CNN/DailyMail summaries for each of three models. Needs GOOGLE_API_KEY
+python evaluate_summarization.py
 ```
+
+The script reads the summaries of a model from `<model>_summaries.json` in the current folder, a list with one text per article. Without this file it judges the same fixed sentence for every article, and the report says nothing about the model.
 
 ### Custom Evaluation
 ```python
+# In the root folder of the clone
 from llm_judge import Judge
 from examples.evaluate_summarization import SummarizationEvaluator
 
 # Create evaluator
 evaluator = SummarizationEvaluator()
-judge = Judge(provider="gemini", model="gemini-1.5-flash")
+judge = Judge(provider="gemini")
 
 # Evaluate your model's output
 quality_category = evaluator.create_summary_quality_category()
@@ -105,5 +117,3 @@ LLM-as-Judge doesn't replace ROUGE/BLEU but provides essential complementary eva
 - Use ROUGE/BLEU for quick surface-level assessment and consistency
 - Add LLM-as-Judge for semantic quality, factual accuracy, and coherence
 - Together, they provide a complete picture of NLG system performance
-
-The small additional cost (~$0.0003/evaluation) is negligible compared to the value of catching hallucinations, incoherence, and other semantic issues that traditional metrics miss.

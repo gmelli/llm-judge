@@ -1,9 +1,8 @@
 """
 Validation study comparing LLM-as-Judge with traditional NLG metrics (ROUGE/BLEU).
 
-This script demonstrates the value of LLM-as-Judge by evaluating NLG outputs
-on multiple dimensions that traditional metrics miss, while also showing
-correlation with established benchmarks.
+This script shows how to evaluate NLG outputs on several dimensions next to
+ROUGE and BLEU. It uses the mock provider, so its judge scores are simulated.
 """
 
 import asyncio
@@ -481,19 +480,21 @@ def create_sample_data() -> List[NLGSample]:
 async def main():
     """Run the validation study."""
     print("Starting NLG Validation Study...")
-    print("Comparing LLM-as-Judge with ROUGE/BLEU metrics\n")
+    print("Comparing LLM-as-Judge with ROUGE/BLEU metrics")
+    print("The judge scores are SIMULATED by the mock provider. They show nothing about a real judge.\n")
 
     # Create sample data
     samples = create_sample_data()
 
     # Initialize benchmark with mock provider for demo
-    # In production, use: Judge(provider="gemini", model="gemini-1.5-flash")
+    # In production, use: Judge(provider="gemini")
     benchmark = NLGBenchmark(
         judge=Judge(provider="mock", track_costs=True)
     )
 
     # Run comparison
     results = await benchmark.run_comparison(samples)
+    results["note"] = "Judge scores simulated by the mock provider"
 
     # Print summary
     print(results["summary"])

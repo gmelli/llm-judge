@@ -87,38 +87,19 @@ Research shows LLM-as-Judge (especially GPT-4 based):
 
 ## Quick Start: Running Benchmarks
 
-```python
+```bash
 # Install dependencies
-pip install "llm-judge @ git+https://github.com/gmelli/llm-judge" datasets rouge-score
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge" datasets rouge-score scipy
 
 # Run benchmark evaluation
-python run_benchmarks.py --dataset summeval --model gpt-4 --samples 100
-
-# Compare with traditional metrics
-python compare_metrics.py --dataset qags --show-hallucinations
-
-# Generate comprehensive report
-python benchmark_report.py --datasets summeval,xsum,reddit_tifu
+python run_benchmarks.py --dataset cnn_dailymail --provider openai --model gpt-6-luna --samples 100
 ```
 
-## Expected Results
+The script prints the ROUGE and BLEU scores, the judge's scores, and the estimated cost of the run.
 
-Based on the research and our validation framework:
+It does not load summaries written by a model yet. It judges each reference summary with ` [Generated]` appended, so the scores say nothing about a model. To judge real summaries, load them in `load_benchmark_data()`. `--dataset summeval` fails, because that dataset holds a list of summaries for each article.
 
-| Metric | ROUGE Correlation | LLM-as-Judge Correlation | Gap |
-|--------|------------------|-------------------------|-----|
-| Human Consistency | 0.28 | 0.65 | +0.37 |
-| Human Coherence | 0.18 | 0.71 | +0.53 |
-| Human Fluency | 0.22 | 0.68 | +0.46 |
-| Human Relevance | 0.35 | 0.73 | +0.38 |
-
-## Cost Analysis
-
-Using Gemini Flash for evaluation:
-- **Per sample**: ~$0.0003
-- **Full SummEval**: ~$0.30
-- **Full XSum test set**: ~$3.40
-- **Value**: Catches critical errors worth far more than cost
+We have not measured how well the judge or ROUGE agrees with human ratings.
 
 ## Research Citations
 
@@ -127,11 +108,3 @@ The benchmark selection is based on findings from:
 - SummEval demonstrating need for multi-dimensional evaluation
 - QAGS highlighting hallucination as critical issue
 - Multiple studies showing GPT-4 exceeding human agreement
-
-## Next Steps
-
-1. **Run SummEval** first - it's purpose-built for this comparison
-2. **Test QAGS** for hallucination detection demonstrations
-3. **Try XSum** to show paraphrase recognition
-4. **Use Reddit TIFU** for informal language handling
-5. **Compare results** with published ROUGE/BLEU baselines
