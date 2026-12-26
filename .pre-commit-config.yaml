@@ -9,7 +9,6 @@ repos:
     rev: 23.11.0
     hooks:
       - id: black
-        language_version: python3.11
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.5.0
@@ -27,5 +26,6 @@ repos:
     rev: v1.7.0
     hooks:
       - id: mypy
+        files: ^src/
         args: [--ignore-missing-imports]
-        additional_dependencies: [types-all]
+        additional_dependencies: [types-PyYAML]

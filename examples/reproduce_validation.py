@@ -22,7 +22,7 @@ import argparse
 import sys
 from typing import Dict, List
 
-from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, PropertyType
+from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, Placeholder, PropertyType
 
 
 def create_evaluation_category() -> CategoryDefinition:
@@ -35,7 +35,7 @@ def create_evaluation_category() -> CategoryDefinition:
                 name="accurate",
                 property_type=PropertyType.NECESSARY,
                 formal_definition="Information is accurate and not fabricated",
-                measurement_function=lambda c: 1.0,
+                measurement_function=Placeholder(1.0),
                 threshold=True,
                 weight=3.0,
             ),
@@ -43,7 +43,7 @@ def create_evaluation_category() -> CategoryDefinition:
                 name="relevant",
                 property_type=PropertyType.NECESSARY,
                 formal_definition="Captures the main point of the source",
-                measurement_function=lambda c: 1.0,
+                measurement_function=Placeholder(1.0),
                 threshold=0.7,
                 weight=2.0,
             ),
@@ -56,7 +56,7 @@ def generate_synthetic_test_cases(num_samples: int = 100) -> List[Dict]:
     Generate synthetic test cases similar to Phase 4 validation.
 
     Args:
-        num_samples: Number of test cases to generate (should be even)
+        num_samples: Number of test cases to generate (one more is bad if it is odd)
 
     Returns:
         List of test cases with 50% good and 50% bad summaries
@@ -245,11 +245,12 @@ def generate_synthetic_test_cases(num_samples: int = 100) -> List[Dict]:
         ]
         test_cases.extend(negation_tests[:min(5, num_samples // 20)])
 
-    # Generate remaining standard test cases
-    remaining = num_samples - len(test_cases)
+    # Generate the remaining standard test cases, so that half of all cases are good
+    good = num_samples // 2 - sum(case["expected"] for case in test_cases)
+    bad = num_samples - len(test_cases) - good
 
-    # Generate good summaries (50% of remaining)
-    for i in range(remaining // 2):
+    # Generate good summaries
+    for i in range(good):
         company = random.choice(companies)
         revenue = random.randint(10, 200)
         quarter = random.choice(["Q1", "Q2", "Q3", "Q4"])
@@ -274,8 +275,8 @@ def generate_synthetic_test_cases(num_samples: int = 100) -> List[Dict]:
             "type": summary_type
         })
 
-    # Generate bad summaries (50%)
-    for i in range(num_samples // 2):
+    # Generate bad summaries
+    for i in range(bad):
         company = random.choice(companies)
         revenue = random.randint(10, 200)
 

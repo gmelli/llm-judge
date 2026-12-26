@@ -190,7 +190,8 @@ class CostTracker:
         Returns:
             Tuple of (input_cost, output_cost, total_cost)
         """
-        pricing = self.MODEL_PRICING.get(model)
+        # Google names a model with or without "models/" in front
+        pricing = self.MODEL_PRICING.get(model.removeprefix("models/"))
         if pricing is None:
             logger.warning(f"No price known for {model}; its cost is a rough guess")
             pricing = (10.0, 10.0)
@@ -355,19 +356,6 @@ class CostTracker:
                     }
                 )
 
-        # Recommend batching
-        avg_tokens = sum(c.total_tokens for c in self.history[-20:]) / min(
-            20, len(self.history)
-        )
-        if avg_tokens < 500:
-            recommendations.append(
-                {
-                    "strategy": "Batch evaluations",
-                    "reason": f"Your average evaluation uses only {avg_tokens:.0f} tokens. "
-                    "Batching multiple evaluations could improve efficiency.",
-                }
-            )
-
         return {
             "recommendations": recommendations,
             "current_most_used": model_name,
@@ -459,15 +447,11 @@ class CostTracker:
         if recommendations.get("recommendations"):
             report.append("\nCOST OPTIMIZATION RECOMMENDATIONS:")
             for rec in recommendations["recommendations"]:
-                if "alternative" in rec:
-                    report.append(
-                        f"  • Switch from {rec['current']} to {rec['alternative']}"
-                    )
-                    report.append(f"    Potential savings: {rec['potential_savings']}")
-                    report.append(f"    Reason: {rec['reason']}")
-                else:
-                    report.append(f"  • {rec['strategy']}")
-                    report.append(f"    {rec['reason']}")
+                report.append(
+                    f"  • Switch from {rec['current']} to {rec['alternative']}"
+                )
+                report.append(f"    Potential savings: {rec['potential_savings']}")
+                report.append(f"    Reason: {rec['reason']}")
 
         report.append("=" * 60)
 

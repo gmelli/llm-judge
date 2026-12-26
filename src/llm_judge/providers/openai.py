@@ -11,6 +11,7 @@ from llm_judge.providers.base import (
     EvaluationError,
     JudgeProvider,
     ProviderResult,
+    call_in_thread,
     read_verdict,
 )
 
@@ -119,7 +120,8 @@ class OpenAIProvider(JudgeProvider):
         options = {} if self.temperature is None else {"temperature": self.temperature}
 
         try:
-            response = client.chat.completions.create(
+            response = await call_in_thread(
+                client.chat.completions.create,
                 model=self.model,
                 messages=[
                     {"role": "system", "content": system_prompt},

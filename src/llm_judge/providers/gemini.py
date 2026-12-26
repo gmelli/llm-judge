@@ -14,21 +14,21 @@ from llm_judge.providers.base import (
     EvaluationError,
     JudgeProvider,
     ProviderResult,
+    call_in_thread,
     read_verdict,
 )
 
 logger = logging.getLogger(__name__)
 
-# Try to import Google Generative AI
+# Try to import the Google Gen AI SDK
 try:
-    import google.generativeai as genai
+    from google import genai
+    from google.genai import types
 
     GEMINI_AVAILABLE = True
 except ImportError:
     GEMINI_AVAILABLE = False
-    logger.warning(
-        "Google Generative AI package not installed. Run: pip install google-generativeai"
-    )
+    logger.warning("Google Gen AI package not installed. Run: pip install google-genai")
 
 
 class GeminiProvider(JudgeProvider):
@@ -37,12 +37,13 @@ class GeminiProvider(JudgeProvider):
     This provider offers:
     - Structured JSON output for consistent results
 
-    It uses the google-generativeai package, which Google no longer supports.
+    Requires the 'google-genai' package and a Gemini API key.
 
     Attributes:
         api_key: Google API key for authentication
-        thinking_budget: Leave at -1. The google-generativeai package cannot send it.
+        thinking_budget: Token budget for reasoning, or -1 to let the model decide
         use_structured_output: Whether to use JSON mode for consistent output
+        timeout: Seconds to wait for each try of a request
     """
 
     # Model pricing per 1M tokens (input/output)
@@ -65,6 +66,7 @@ class GeminiProvider(JudgeProvider):
         api_key: Optional[str] = None,
         thinking_budget: int = -1,
         use_structured_output: bool = True,
+        timeout: float = 600.0,
         **kwargs: Any,
     ):
         """Initialize Gemini provider.
@@ -73,14 +75,22 @@ class GeminiProvider(JudgeProvider):
             model: Gemini model to use (gemini-3.5-flash-lite, gemini-3.8-flash, etc.)
             temperature: Generation temperature. None uses the model's default.
             api_key: Google API key (or set GOOGLE_API_KEY env var)
-            thinking_budget: Token budget for reasoning (-1 for dynamic, 128-32768 for fixed)
+            thinking_budget: Token budget for reasoning. -1 sends none, so the model
+                decides. The model says which other values it accepts, if any.
             use_structured_output: Use structured JSON output for consistency
+            timeout: Seconds to wait for each try of a request, at least 10. A request
+                that Google answers with a passing HTTP error, such as 429 or 503, is
+                tried up to three times. A dropped connection is not tried again, and
+                older releases of the library do not retry a timeout either.
             **kwargs: Additional provider arguments
+
+        Raises:
+            ImportError: If the 'google-genai' package is not installed
+            ValueError: If there is no API key, or the timeout is below 10 seconds
         """
         if not GEMINI_AVAILABLE:
             raise ImportError(
-                "Google Generative AI package not installed. "
-                "Run: pip install google-generativeai"
+                "Google Gen AI package not installed. Run: pip install google-genai"
             )
 
         super().__init__(model, temperature, **kwargs)
@@ -99,39 +109,76 @@ class GeminiProvider(JudgeProvider):
                 "or pass api_key parameter"
             )
 
+        # The SDK sends the timeout along. Users report that Google refuses less than 10
+        if timeout is None or not 10 <= timeout < float("inf"):
+            raise ValueError(f"timeout must be at least 10 seconds, got {timeout}")
+
         self.thinking_budget = thinking_budget
         self.use_structured_output = use_structured_output
+        self.timeout = timeout
 
-        # Configure the API
-        genai.configure(api_key=self.api_key)
+    @property
+    def client(self) -> Any:
+        """The Google Gen AI client of this provider, created when first needed."""
+        if self._client is None:
+            self._client = genai.Client(
+                api_key=self.api_key,
+                vertexai=False,  # An environment variable could turn it on
+                http_options=types.HttpOptions(
+                    api_version="v1beta",  # The default differs between releases
+                    timeout=int(self.timeout * 1000),  # Without one, it waits forever
+                    # The old SDK retried too. This one does so only when asked.
+                    retry_options=types.HttpRetryOptions(attempts=3),
+                ),
+            )
+        return self._client
 
-        # Initialize the model with appropriate config
-        self._init_model()
+    def _generation_config(self) -> Any:
+        """Build the settings of a request.
 
-    def _init_model(self):
-        """Initialize the Gemini model with generation config."""
-        generation_config: Dict[str, Any] = {
-            "top_p": 0.95,
-            "top_k": 40,
-            "max_output_tokens": 8192,
-        }
-        if self.temperature is not None:
-            generation_config["temperature"] = self.temperature
-
-        # Add thinking budget for Gemini 2.5 models
-        if "2.5" in self.model or "2.0" in self.model:
-            if self.thinking_budget != -1:
-                generation_config["thinking_budget"] = self.thinking_budget
-
-        # Add response schema for structured output if requested
-        if self.use_structured_output:
-            generation_config["response_mime_type"] = "application/json"
-            generation_config["response_schema"] = self._get_response_schema()
-
-        self.client = genai.GenerativeModel(
-            model_name=self.model,
-            generation_config=generation_config,  # type: ignore[arg-type]
+        Returns:
+            A GenerateContentConfig
+        """
+        config = types.GenerateContentConfig(
+            temperature=self.temperature,  # None is not sent
+            top_p=0.95,
+            top_k=40,
+            max_output_tokens=8192,
         )
+        if self.thinking_budget != -1:
+            config.thinking_config = types.ThinkingConfig(
+                thinking_budget=self.thinking_budget
+            )
+        if self.use_structured_output:
+            config.response_mime_type = "application/json"
+            config.response_schema = self._get_response_schema()
+        return config
+
+    def _read_text(self, response: Any) -> str:
+        """Read the text of a reply that ended normally.
+
+        Args:
+            response: The SDK's GenerateContentResponse
+
+        Returns:
+            The text, without the model's thoughts
+
+        Raises:
+            ValueError: If Gemini blocked the prompt or stopped the reply early
+        """
+        if not response.candidates:
+            feedback = response.prompt_feedback
+            reason = feedback.block_reason if feedback else None
+            raise ValueError(
+                f"prompt blocked: {reason.value.lower()}" if reason else "empty reply"
+            )
+        reason = response.candidates[0].finish_reason
+        if reason and reason != types.FinishReason.STOP:
+            raise ValueError(f"reply stopped early: {reason.value.lower()}")
+        # Not response.text: some releases print a warning when it leaves a part out
+        content = response.candidates[0].content
+        parts = (content.parts if content else None) or []
+        return "".join(part.text for part in parts if part.text and not part.thought)
 
     def _get_response_schema(self) -> Dict[str, Any]:
         """Get JSON schema for structured output.
@@ -259,9 +306,16 @@ Return your evaluation as a JSON object with these fields:
             EvaluationError: If Gemini did not produce a usable verdict
         """
         prompt = self._create_evaluation_prompt(content, category, examples)
+        client = self.client
 
         try:
-            response_text = self.client.generate_content(prompt).text
+            response = await call_in_thread(
+                client.models.generate_content,
+                model=self.model,
+                contents=prompt,
+                config=self._generation_config(),
+            )
+            response_text = self._read_text(response)
 
             # Parse response based on output mode
             if self.use_structured_output:
@@ -276,8 +330,12 @@ Return your evaluation as a JSON object with these fields:
         except Exception as e:
             raise EvaluationError(str(e), "gemini", self.model) from e
 
-        # Calculate token usage for cost tracking
-        usage = self._calculate_usage(prompt, response_text)
+        # Google counts the thinking apart, and charges it as output
+        counts = response.usage_metadata or types.GenerateContentResponseUsageMetadata()
+        usage = self._usage(
+            counts.prompt_token_count or 0,
+            (counts.candidates_token_count or 0) + (counts.thoughts_token_count or 0),
+        )
 
         return ProviderResult(
             category_match=match,
@@ -340,43 +398,6 @@ Return your evaluation as a JSON object with these fields:
                 continue
 
         raise ValueError(f"no JSON object in the reply: {text[:200]!r}")
-
-    def _calculate_usage(self, prompt: str, response: str) -> Dict[str, Any]:
-        """Calculate token usage and cost.
-
-        Args:
-            prompt: Input prompt
-            response: Generated response
-
-        Returns:
-            Usage statistics including tokens and cost
-        """
-        # Rough token estimation (1 token ≈ 4 characters)
-        input_tokens = len(prompt) // 4
-        output_tokens = len(response) // 4
-
-        # Get costs for this model
-        costs = self.MODEL_COSTS.get(
-            self.model, (1.0, 3.0)
-        )  # Default costs if model unknown
-        input_cost_per_million = costs[0]
-        output_cost_per_million = costs[1]
-
-        # Calculate costs
-        input_cost = (input_tokens / 1_000_000) * input_cost_per_million
-        output_cost = (output_tokens / 1_000_000) * output_cost_per_million
-        total_cost = input_cost + output_cost
-
-        return {
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "total_tokens": input_tokens + output_tokens,
-            "input_cost": input_cost,
-            "output_cost": output_cost,
-            "total_cost": total_cost,
-            "model": self.model,
-            "provider": "gemini",
-        }
 
     async def batch_evaluate(
         self,

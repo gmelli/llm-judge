@@ -49,7 +49,9 @@ llm-judge/
 ├── tests/                  # Test suite
 │   ├── conftest.py        # Local stand-in for the provider APIs
 │   ├── test_basic.py      # Categories, registry and mock judge
-│   └── test_providers.py  # Providers, cache, costs and consensus
+│   ├── test_judge.py      # Property results, cache, consensus and registry files
+│   ├── test_providers.py  # Providers, batches and costs
+│   └── test_scripts.py    # Scripts in benchmarks/ and examples/
 ├── examples/              # Example code
 ├── docs/                  # Documentation
 └── pyproject.toml         # Package configuration
@@ -196,7 +198,7 @@ async def test_async_evaluation():
 
 #### Provider Tests
 
-The tests in `tests/test_providers.py` run the real OpenAI and Anthropic SDKs against a local stand-in server, the `fake_api` fixture in `tests/conftest.py`. They need the `providers` extra but no API key. Without the extra they are skipped. No test calls a real provider.
+The tests in `tests/test_providers.py` run the real OpenAI, Anthropic and Google SDKs against a local stand-in server, the `fake_api` fixture in `tests/conftest.py`. They need the `providers` extra but no API key. Without the extra they are skipped. No test calls a real provider.
 
 ### Test Fixtures
 
@@ -243,7 +245,12 @@ def mock_judge():
 # src/llm_judge/providers/newprovider.py
 import os
 from typing import List, Optional, Any
-from llm_judge.providers.base import EvaluationError, JudgeProvider, ProviderResult
+from llm_judge.providers.base import (
+    EvaluationError,
+    JudgeProvider,
+    ProviderResult,
+    call_in_thread,
+)
 from llm_judge.core.category import CategoryDefinition, Example
 
 
@@ -268,7 +275,10 @@ class NewProvider(JudgeProvider):
     ) -> ProviderResult:
         """Implement evaluation logic."""
         try:
-            # Your implementation
+            # Your implementation. A blocking call would hold up all other
+            # evaluations, so give it a thread. Its client is then shared by threads.
+            # Python does not wait for the thread when the program ends.
+            response = await call_in_thread(self.client.ask, prompt=...)
             ...
         except Exception as e:
             # Never return a result in place of a verdict

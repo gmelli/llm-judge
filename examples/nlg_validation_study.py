@@ -22,7 +22,7 @@ except ImportError:
     print("Install rouge-score and nltk for traditional metrics: pip install rouge-score nltk")
     METRICS_AVAILABLE = False
 
-from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, PropertyType, Range
+from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, Placeholder, PropertyType, Range
 
 
 @dataclass
@@ -49,7 +49,7 @@ class NLGEvaluationCategories:
                     name="no_hallucination",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Contains no facts not present in or inferable from source",
-                    measurement_function=lambda c: 1.0,  # LLM will evaluate
+                    measurement_function=Placeholder(1.0),  # LLM will evaluate
                     threshold=True,
                     weight=3.0,
                 ),
@@ -57,7 +57,7 @@ class NLGEvaluationCategories:
                     name="key_facts_preserved",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="All important facts from source are preserved",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.8,
                     weight=2.0,
                 ),
@@ -65,7 +65,7 @@ class NLGEvaluationCategories:
                     name="no_contradictions",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="No statements contradict the source material",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=True,
                     weight=2.0,
                 ),
@@ -83,7 +83,7 @@ class NLGEvaluationCategories:
                     name="logical_flow",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Ideas progress logically from one to the next",
-                    measurement_function=lambda c: len(c.split('.')) > 1,
+                    measurement_function=Placeholder(True),  # The text holds the source too
                     threshold=True,
                     weight=2.0,
                 ),
@@ -91,10 +91,7 @@ class NLGEvaluationCategories:
                     name="discourse_markers",
                     property_type=PropertyType.TYPICAL,
                     formal_definition="Uses appropriate transition words and connectives",
-                    measurement_function=lambda c: any(
-                        marker in c.lower()
-                        for marker in ['however', 'therefore', 'moreover', 'furthermore', 'additionally']
-                    ),
+                    measurement_function=Placeholder(True),  # The text holds the source too
                     threshold=True,
                     weight=1.0,
                 ),
@@ -102,7 +99,7 @@ class NLGEvaluationCategories:
                     name="topic_consistency",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Maintains consistent topic focus throughout",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.7,
                     weight=1.5,
                 ),
@@ -120,7 +117,7 @@ class NLGEvaluationCategories:
                     name="salience",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Prioritizes the most important information",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.7,
                     weight=2.0,
                 ),
@@ -128,7 +125,7 @@ class NLGEvaluationCategories:
                     name="conciseness",
                     property_type=PropertyType.TYPICAL,
                     formal_definition="Avoids unnecessary repetition or verbosity",
-                    measurement_function=lambda c: len(c.split()) < 200,  # For summaries
+                    measurement_function=Placeholder(True),  # The text holds the source too
                     threshold=True,
                     weight=1.0,
                 ),
@@ -136,7 +133,7 @@ class NLGEvaluationCategories:
                     name="completeness",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Covers all key aspects without major omissions",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.75,
                     weight=1.5,
                 ),
@@ -154,9 +151,7 @@ class NLGEvaluationCategories:
                     name="grammaticality",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Free from grammatical errors",
-                    measurement_function=lambda c: not any(
-                        error in c.lower() for error in [' dont ', ' wont ', ' cant ']
-                    ),
+                    measurement_function=Placeholder(True),  # The text holds the source too
                     threshold=True,
                     weight=2.0,
                 ),
@@ -164,7 +159,7 @@ class NLGEvaluationCategories:
                     name="natural_phrasing",
                     property_type=PropertyType.TYPICAL,
                     formal_definition="Uses natural, idiomatic language",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.8,
                     weight=1.5,
                 ),
@@ -172,7 +167,7 @@ class NLGEvaluationCategories:
                     name="appropriate_style",
                     property_type=PropertyType.TYPICAL,
                     formal_definition="Style appropriate for the task and domain",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.7,
                     weight=1.0,
                 ),

@@ -2,9 +2,13 @@
 Base provider interface for LLM-as-Judge implementations.
 """
 
+import asyncio
+import contextvars
+import threading
 from abc import ABC, abstractmethod
+from concurrent.futures import Future
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from llm_judge.core.category import CategoryDefinition, Example
 
@@ -65,6 +69,40 @@ def read_verdict(
     return match, data["confidence"], scores, str(data.get("reasoning") or "")
 
 
+async def call_in_thread(function: Callable[..., Any], **kwargs: Any) -> Any:
+    """Run a blocking SDK call in its own thread, so that other calls can run too.
+
+    asyncio.to_thread() shares one pool, which holds only 5 threads on a machine with
+    one processor. That would cap a batch below its max_concurrent. Python also waits
+    for the threads of a pool before it exits, but not for a daemon thread. So Ctrl-C
+    ends the program while a request is still open.
+
+    Args:
+        function: The blocking call. The SDK clients may be shared between threads.
+        **kwargs: Arguments for the call.
+
+    Returns:
+        What the call returns.
+    """
+    context = contextvars.copy_context()
+    future: Future = Future()
+    future.set_running_or_notify_cancel()  # From here on, cancelling cannot stop it
+
+    def run() -> None:
+        try:
+            result = context.run(function, **kwargs)
+        except StopIteration:
+            # Before Python 3.12, asyncio loses this one and the caller waits forever
+            future.set_exception(RuntimeError("the call raised StopIteration"))
+        except BaseException as e:
+            future.set_exception(e)
+        else:
+            future.set_result(result)
+
+    threading.Thread(target=run, daemon=True).start()
+    return await asyncio.wrap_future(future)
+
+
 @dataclass
 class ProviderResult:
     """Result from an LLM provider evaluation.
@@ -113,6 +151,8 @@ class JudgeProvider(ABC):
         config: Additional configuration parameters passed during initialization.
     """
 
+    _client: Optional[Any] = None  # The SDK client, once it has been needed
+
     def __init__(self, model: str, temperature: Optional[float] = None, **kwargs):
         """Initialize the judge provider.
 
@@ -149,6 +189,12 @@ class JudgeProvider(ABC):
             "output_cost": output_cost,
             "total_cost": total_cost,
         }
+
+    def close(self) -> None:
+        """Close the connections of this provider. A later evaluation opens new ones."""
+        client, self._client = self._client, None
+        if client is not None:
+            client.close()
 
     @abstractmethod
     async def evaluate(

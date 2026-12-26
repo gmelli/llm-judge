@@ -2,9 +2,11 @@
 Core category definitions for the LLM-as-Judge framework.
 """
 
+import hashlib
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Union
+from types import FunctionType
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 
 class PropertyType(Enum):
@@ -43,6 +45,21 @@ class Range:
         if self.max is not None and value > self.max:
             return False
         return True
+
+
+@dataclass(frozen=True)
+class Placeholder:
+    """A measurement function for a property that only a model can judge.
+
+    It returns the same value for every text, so it measures nothing. The score that
+    the model gives the property then decides whether the property is met.
+    """
+
+    value: Any
+
+    def __call__(self, content: str) -> Any:
+        """Return the value, whatever the text is."""
+        return self.value
 
 
 @dataclass
@@ -228,3 +245,35 @@ class CategoryDefinition:
             example: An Example object that does not belong to this category.
         """
         self.negative_examples.append(example)
+
+
+def _function_key(function: Any) -> Any:
+    """Tell measurement functions apart, also when a category is built again."""
+    if isinstance(function, Placeholder) or not callable(function):
+        return repr(function)  # None, for one, leaves the property to the model
+    if isinstance(function, FunctionType) and not (
+        function.__closure__ or function.__defaults__ or function.__kwdefaults__
+    ):
+        return function.__code__  # Equal for the same lambda
+    return function.__call__  # Compared by identity, and always hashable
+
+
+def cache_key(content: str, category: CategoryDefinition) -> Tuple[Any, ...]:
+    """Identify a text and everything that defines the category.
+
+    Args:
+        content: The text.
+        category: The category. Its name alone does not tell whether it has changed.
+
+    Returns:
+        A key for a dictionary of results.
+    """
+    properties = category.characteristic_properties
+    definition = {
+        **vars(category),
+        "characteristic_properties": [
+            {**vars(prop), "measurement_function": None} for prop in properties
+        ],
+    }
+    digest = hashlib.sha256(repr((content, definition)).encode("utf-8")).hexdigest()
+    return (digest, *(_function_key(prop.measurement_function) for prop in properties))

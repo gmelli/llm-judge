@@ -20,7 +20,7 @@ Evaluating LLM output is one of the hardest problems in production AI. Human eva
 - **Comparison Evaluation**: Compare before/after content modifications
 - **Extensible Architecture**: Easy to add custom categories, providers, and evaluators
 - **Analytics & Monitoring**: Track evaluation metrics and costs
-- **Caching**: A text that was already judged for a category is not sent again
+- **Caching**: A text that was already judged for an unchanged category is not sent again
 
 ## Installation
 
@@ -128,7 +128,7 @@ print(f"Agreement: {result.metadata['agreement']}")
 print(f"Positive votes: {result.metadata['positive_votes']}")
 ```
 
-If one of the providers fails, `evaluate()` raises `EvaluationError`. A failed judge is not counted as a vote.
+The providers are asked at the same time. If one of them fails, `evaluate()` raises `EvaluationError`. A failed judge is not counted as a vote.
 
 ### Content Comparison
 
@@ -162,7 +162,7 @@ for content, result in zip(contents, results):
     print(f"Content {content[:50]}... -> {result.matches_category}")
 ```
 
-Calls to OpenAI, Claude and Gemini run one after another today, so `max_concurrent` does not make them faster.
+At most `max_concurrent` evaluations run at the same time. Providers limit how many requests they accept, so raise the number with care.
 
 ## Performance
 
@@ -176,9 +176,9 @@ Based on validation with synthetic test cases designed to test specific capabili
 - **Dataset**: 100 synthetic test cases ([reproduce](examples/reproduce_validation.py))
 - **Full Report**: [Validation methodology and results](validation/FINAL_VALIDATION_REPORT.md)
 
-These numbers were measured on Gemini 1.5 Flash, which has since been shut down. The current default models have not been validated. The OpenAI and Gemini defaults each completed one live evaluation on 2026-12-25. Claude has been tested only against a local stand-in for its API.
+These numbers were measured on Gemini 1.5 Flash, which has since been shut down. The current default models have not been validated. The OpenAI and Gemini defaults each completed one live evaluation on 2026-12-26, Gemini with Google's current package, `google-genai`. Claude has been tested only against a local stand-in for its API.
 
-To run the validation again:
+To run the validation again, from a clone of the repository (`pip install` brings no `examples` folder):
 ```bash
 python examples/reproduce_validation.py --provider gemini --num-samples 100
 ```
@@ -283,18 +283,23 @@ CharacteristicProperty(
 )
 ```
 
+For a property that only the model can judge, use a [`Placeholder`](docs/API.md#placeholder). With a function that returns a constant, the property would pass, or fail, whatever the model says.
+
 ### Caching and Performance
 
 ```python
 # Enable caching (default)
 judge = Judge(provider="openai", cache_enabled=True)
 
-# Clear cache when needed
+# Clear cache when needed. A changed category is judged again without this.
 judge.clear_cache()
 
 # Get cache statistics
 stats = judge.get_cache_stats()
 print(f"Cache hits: {stats['hits']}, misses: {stats['misses']}")
+
+# Close the connections to the providers when you are done
+judge.close()
 ```
 
 ## API Reference
@@ -303,6 +308,7 @@ print(f"Cache hits: {stats['hits']}, misses: {stats['misses']}")
 
 - `CategoryDefinition`: Define evaluation categories
 - `CharacteristicProperty`: Define measurable properties
+- `Placeholder`: Mark a property that only the model can judge
 - `PropertyType`: Enum for property types (NECESSARY, SUFFICIENT, TYPICAL)
 - `Example`: Positive/negative examples for categories
 - `EvaluationRubric`: Scoring rubrics for categories

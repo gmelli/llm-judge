@@ -12,6 +12,7 @@ from llm_judge.providers.base import (
     EvaluationError,
     JudgeProvider,
     ProviderResult,
+    call_in_thread,
     read_verdict,
 )
 
@@ -126,7 +127,8 @@ Please provide your evaluation as a JSON object with this structure:
         client = self.client  # A missing package or key raises here, as documented
 
         try:
-            response = client.messages.create(
+            response = await call_in_thread(
+                client.messages.create,
                 model=self.model,
                 max_tokens=MAX_TOKENS,
                 messages=[{"role": "user", "content": json_prompt}],

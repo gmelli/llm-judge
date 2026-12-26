@@ -4,11 +4,16 @@ Consensus mechanisms for multi-provider evaluations.
 
 import asyncio
 from enum import Enum
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from llm_judge.core.category import CategoryDefinition
-from llm_judge.core.evaluation import EvaluationResult, PropertyScore
-from llm_judge.providers.base import JudgeProvider
+from llm_judge.core.evaluation import (
+    EvaluationEngine,
+    EvaluationResult,
+    add_model_scores,
+)
+from llm_judge.providers.base import JudgeProvider, ProviderResult
+from llm_judge.utils.cost_tracker import CostTracker
 
 
 class ConsensusMode(Enum):
@@ -41,6 +46,7 @@ class ConsensusJudge:
         providers: List of JudgeProvider instances to use for evaluations.
         consensus_mode: Strategy for reaching consensus among providers.
         weights: Optional weights for each provider in weighted consensus.
+        cost_tracker: Records what each provider's evaluation cost, if given.
     """
 
     def __init__(
@@ -48,6 +54,7 @@ class ConsensusJudge:
         providers: List[JudgeProvider],
         consensus_mode: ConsensusMode = ConsensusMode.MAJORITY,
         weights: Optional[List[float]] = None,
+        cost_tracker: Optional[CostTracker] = None,
     ):
         """
         Initialize consensus judge.
@@ -56,13 +63,20 @@ class ConsensusJudge:
             providers: List of judge providers
             consensus_mode: How to reach consensus
             weights: Optional weights for weighted consensus
+            cost_tracker: Optional tracker for the cost of each provider's evaluation
+
+        Raises:
+            ValueError: If there is not one weight above 0 for each provider
         """
         self.providers = providers
         self.consensus_mode = consensus_mode
-        self.weights = weights or [1.0] * len(providers)
+        self.weights = [1.0] * len(providers) if weights is None else weights
+        self.cost_tracker = cost_tracker
 
         if len(self.weights) != len(self.providers):
             raise ValueError("Number of weights must match number of providers")
+        if not all(weight > 0 for weight in self.weights):
+            raise ValueError(f"Weights must be above 0, got {self.weights}")
 
     async def evaluate(
         self, content: str, category: CategoryDefinition
@@ -76,11 +90,21 @@ class ConsensusJudge:
 
         Returns:
             Consensus EvaluationResult
+
+        Raises:
+            EvaluationError: If any provider fails, after the others have finished
         """
-        # Get evaluations from all providers
-        evaluations = await asyncio.gather(
-            *[provider.evaluate(content, category) for provider in self.providers]
+        # Get evaluations from all providers. Let every one finish before raising, so
+        # that the cost of those that succeed is recorded.
+        outcomes = await asyncio.gather(
+            *[self._ask(provider, content, category) for provider in self.providers],
+            return_exceptions=True,
         )
+        evaluations: List[ProviderResult] = []
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+            evaluations.append(outcome)
 
         # Apply consensus strategy
         if self.consensus_mode == ConsensusMode.UNANIMOUS:
@@ -94,7 +118,32 @@ class ConsensusJudge:
         else:
             raise ValueError(f"Unknown consensus mode: {self.consensus_mode}")
         result.evaluation_cost = sum(e.cost for e in evaluations)
+
+        # Put the judges' average scores next to the local measurements
+        scores = self._combine_scores(
+            evaluations, use_weights=self.consensus_mode == ConsensusMode.WEIGHTED
+        )
+        result.property_scores = EvaluationEngine()._measure_properties(
+            content, category
+        )
+        add_model_scores(result.property_scores, category, scores)
+        result.metadata["provider_scores"] = scores
         return result
+
+    async def _ask(
+        self, provider: JudgeProvider, content: str, category: CategoryDefinition
+    ) -> ProviderResult:
+        """Get one provider's evaluation, and record its cost."""
+        evaluation = await provider.evaluate(content, category)
+        usage = evaluation.metadata.get("usage")
+        if self.cost_tracker and usage:
+            self.cost_tracker.track_evaluation(
+                provider=evaluation.provider,
+                model=evaluation.model,
+                usage=usage,
+                category=category.name,
+            )
+        return evaluation
 
     def _unanimous_consensus(
         self, evaluations: List, category: CategoryDefinition
@@ -119,9 +168,6 @@ class ConsensusJudge:
             else 0.0
         )
 
-        # Combine scores
-        combined_scores = self._combine_scores(evaluations)
-
         # Generate feedback
         if all_match:
             feedback = f"All {len(evaluations)} judges agree: content matches category"
@@ -132,7 +178,7 @@ class ConsensusJudge:
         return EvaluationResult(
             category=category.name,
             membership_score=1.0 if all_match else 0.0,
-            property_scores=combined_scores,
+            property_scores={},  # Filled in by evaluate()
             similar_examples=[],
             feedback=feedback,
             confidence=avg_confidence,
@@ -165,9 +211,6 @@ class ConsensusJudge:
         # Average confidence
         avg_confidence = sum(eval.confidence for eval in evaluations) / len(evaluations)
 
-        # Combine scores
-        combined_scores = self._combine_scores(evaluations)
-
         # Generate feedback
         feedback = (
             f"{positive_votes}/{len(evaluations)} judges vote: "
@@ -177,7 +220,7 @@ class ConsensusJudge:
         return EvaluationResult(
             category=category.name,
             membership_score=positive_votes / len(evaluations),
-            property_scores=combined_scores,
+            property_scores={},  # Filled in by evaluate()
             similar_examples=[],
             feedback=feedback,
             confidence=avg_confidence,
@@ -212,9 +255,6 @@ class ConsensusJudge:
             / total_weight
         )
 
-        # Combine scores with weights
-        combined_scores = self._combine_scores(evaluations, use_weights=True)
-
         # Generate feedback
         feedback = (
             f"Weighted consensus ({len(evaluations)} judges): "
@@ -224,7 +264,7 @@ class ConsensusJudge:
         return EvaluationResult(
             category=category.name,
             membership_score=weighted_match_score,
-            property_scores=combined_scores,
+            property_scores={},  # Filled in by evaluate()
             similar_examples=[],
             feedback=feedback,
             confidence=weighted_confidence,
@@ -247,9 +287,6 @@ class ConsensusJudge:
         # Average confidence
         avg_confidence = sum(eval.confidence for eval in evaluations) / len(evaluations)
 
-        # Combine scores
-        combined_scores = self._combine_scores(evaluations)
-
         # Generate feedback
         feedback = (
             f"Strict consensus ({positive_votes}/{len(evaluations)} agree): "
@@ -260,7 +297,7 @@ class ConsensusJudge:
             category=category.name,
             # A score above 0.5 means a match, so stay at 0.5 below 75% agreement
             membership_score=agreement_ratio if matches else min(agreement_ratio, 0.5),
-            property_scores=combined_scores,
+            property_scores={},  # Filled in by evaluate()
             similar_examples=[],
             feedback=feedback,
             confidence=avg_confidence,
@@ -272,7 +309,9 @@ class ConsensusJudge:
             },
         )
 
-    def _combine_scores(self, evaluations: List, use_weights: bool = False) -> dict:
+    def _combine_scores(
+        self, evaluations: List, use_weights: bool = False
+    ) -> Dict[str, float]:
         """Combine property scores from multiple evaluations.
 
         Args:
@@ -280,8 +319,8 @@ class ConsensusJudge:
             use_weights: Whether to apply provider weights when averaging.
 
         Returns:
-            Dictionary mapping property names to combined PropertyScore objects.
-            Scores are averaged across all providers that evaluated each property.
+            Dictionary mapping property names to scores, averaged across all
+            providers that evaluated each property.
         """
         combined = {}
 
@@ -312,12 +351,6 @@ class ConsensusJudge:
                 else:
                     avg_score = sum(scores) / len(scores)
 
-                combined[prop] = PropertyScore(
-                    property_name=prop,
-                    value=avg_score,
-                    meets_threshold=avg_score > 0.5,  # Simple threshold
-                    weight=1.0,
-                    raw_score=avg_score,
-                )
+                combined[prop] = avg_score
 
         return combined

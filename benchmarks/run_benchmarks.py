@@ -8,30 +8,22 @@ LLM-as-Judge results with traditional ROUGE/BLEU metrics.
 import asyncio
 import json
 import argparse
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-import pandas as pd
 import numpy as np
 from datetime import datetime
 
-# Dataset loading
+# Without one of these there is no real result. Stop before any evaluation is paid for.
 try:
     from datasets import load_dataset
-    DATASETS_AVAILABLE = True
-except ImportError:
-    print("Install datasets: pip install datasets")
-    DATASETS_AVAILABLE = False
-
-# Traditional metrics
-try:
-    from rouge_score import rouge_scorer
     from nltk.translate.bleu_score import sentence_bleu, SmoothingFunction
-    METRICS_AVAILABLE = True
-except ImportError:
-    print("Install metrics: pip install rouge-score nltk")
-    METRICS_AVAILABLE = False
+    from rouge_score import rouge_scorer
+    from scipy import stats
+except ImportError as e:
+    sys.exit(f"{e}. Install the benchmark packages: pip install datasets rouge-score nltk scipy")
 
-from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, PropertyType
+from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, Placeholder, PropertyType
 
 
 class BenchmarkRunner:
@@ -48,7 +40,7 @@ class BenchmarkRunner:
             "description": "Expert-annotated CNN/DailyMail summaries",
         },
         "xsum": {
-            "dataset": "xsum",
+            "dataset": "EdinburghNLP/xsum",
             "source_key": "document",
             "reference_key": "summary",
             "generated_key": None,  # Need to generate
@@ -64,7 +56,7 @@ class BenchmarkRunner:
             "description": "Reddit TL;DR summaries",
         },
         "qags": {
-            "dataset": "xsum",  # QAGS is based on XSum
+            "dataset": "EdinburghNLP/xsum",  # QAGS is based on XSum
             "source_key": "document",
             "reference_key": "summary",
             "generated_key": None,
@@ -73,7 +65,7 @@ class BenchmarkRunner:
             "special": "hallucination_focus",
         },
         "cnn_dailymail": {
-            "dataset": "cnn_dailymail",
+            "dataset": "abisee/cnn_dailymail",
             "version": "3.0.0",
             "source_key": "article",
             "reference_key": "highlights",
@@ -114,11 +106,10 @@ class BenchmarkRunner:
         self.cache_dir = Path("benchmark_cache")
         self.cache_dir.mkdir(exist_ok=True)
 
-        if METRICS_AVAILABLE:
-            self.rouge_scorer = rouge_scorer.RougeScorer(
-                ['rouge1', 'rouge2', 'rougeL'], use_stemmer=True
-            )
-            self.smoothing = SmoothingFunction()
+        self.rouge_scorer = rouge_scorer.RougeScorer(
+            ['rouge1', 'rouge2', 'rougeL'], use_stemmer=True
+        )
+        self.smoothing = SmoothingFunction()
 
     def create_evaluation_category(self, benchmark_name: str) -> CategoryDefinition:
         """Create appropriate evaluation category for benchmark.
@@ -139,7 +130,7 @@ class BenchmarkRunner:
                         name="no_hallucination",
                         property_type=PropertyType.NECESSARY,
                         formal_definition="Contains no fabricated facts",
-                        measurement_function=lambda c: 1.0,
+                        measurement_function=Placeholder(1.0),
                         threshold=True,
                         weight=5.0,
                     ),
@@ -147,7 +138,7 @@ class BenchmarkRunner:
                         name="source_grounded",
                         property_type=PropertyType.NECESSARY,
                         formal_definition="All claims traceable to source",
-                        measurement_function=lambda c: 1.0,
+                        measurement_function=Placeholder(1.0),
                         threshold=0.95,
                         weight=3.0,
                     ),
@@ -163,7 +154,7 @@ class BenchmarkRunner:
                         name="speaker_attribution",
                         property_type=PropertyType.TYPICAL,
                         formal_definition="Correctly attributes statements to speakers",
-                        measurement_function=lambda c: 1.0,
+                        measurement_function=Placeholder(1.0),
                         threshold=0.8,
                         weight=2.0,
                     ),
@@ -171,7 +162,7 @@ class BenchmarkRunner:
                         name="conversation_flow",
                         property_type=PropertyType.NECESSARY,
                         formal_definition="Maintains logical conversation progression",
-                        measurement_function=lambda c: 1.0,
+                        measurement_function=Placeholder(1.0),
                         threshold=0.7,
                         weight=2.0,
                     ),
@@ -187,7 +178,7 @@ class BenchmarkRunner:
                         name="factual_accuracy",
                         property_type=PropertyType.NECESSARY,
                         formal_definition="Facts match source document",
-                        measurement_function=lambda c: 1.0,
+                        measurement_function=Placeholder(1.0),
                         threshold=0.9,
                         weight=3.0,
                     ),
@@ -195,7 +186,7 @@ class BenchmarkRunner:
                         name="coherence",
                         property_type=PropertyType.NECESSARY,
                         formal_definition="Logical flow and structure",
-                        measurement_function=lambda c: '.' in c,
+                        measurement_function=Placeholder(1.0),  # The text holds the source too
                         threshold=True,
                         weight=2.0,
                     ),
@@ -203,7 +194,7 @@ class BenchmarkRunner:
                         name="completeness",
                         property_type=PropertyType.TYPICAL,
                         formal_definition="Covers key points",
-                        measurement_function=lambda c: 1.0,
+                        measurement_function=Placeholder(1.0),
                         threshold=0.7,
                         weight=1.5,
                     ),
@@ -214,7 +205,7 @@ class BenchmarkRunner:
         self,
         benchmark_name: str,
         limit: Optional[int] = None
-    ) -> Tuple[List[str], List[str], List[str]]:
+    ) -> Tuple[List[str], List[List[str]], List[str]]:
         """Load benchmark dataset.
 
         Args:
@@ -222,16 +213,9 @@ class BenchmarkRunner:
             limit: Maximum number of samples
 
         Returns:
-            Tuple of (sources, references, generated summaries)
+            Tuple of (sources, references, generated summaries), with one or more
+            references for each source
         """
-        if not DATASETS_AVAILABLE:
-            # Return dummy data for testing
-            return (
-                ["Source text"] * 10,
-                ["Reference summary"] * 10,
-                ["Generated summary"] * 10,
-            )
-
         config = self.BENCHMARK_CONFIGS[benchmark_name]
 
         # Load dataset
@@ -248,37 +232,42 @@ class BenchmarkRunner:
 
         # Extract texts
         sources = dataset[config["source_key"]]
-        references = dataset[config["reference_key"]]
+        references = [
+            texts if isinstance(texts, list) else [texts]
+            for texts in dataset[config["reference_key"]]
+        ]
 
         # Handle generated summaries
         if config["generated_key"]:
-            generated = dataset[config["generated_key"]]
+            # Each article has a list with the summary of each system. Judge one, from
+            # the next system for each article.
+            generated = [
+                texts[i % len(texts)]
+                for i, texts in enumerate(dataset[config["generated_key"]])
+            ]
         else:
             # For demo, use references with slight modification
             # In production, you'd load actual model outputs
-            generated = [ref + " [Generated]" for ref in references]
+            generated = [texts[0] + " [Generated]" for texts in references]
 
         return sources, references, generated
 
     def calculate_traditional_metrics(
         self,
         generated: str,
-        reference: str
+        references: List[str]
     ) -> Dict[str, float]:
         """Calculate ROUGE and BLEU scores.
 
         Args:
             generated: Generated summary
-            reference: Reference summary
+            references: Reference summaries. ROUGE takes the best match.
 
         Returns:
             Dictionary of metric scores
         """
-        if not METRICS_AVAILABLE:
-            return {"rouge1": 0.5, "rouge2": 0.3, "rougeL": 0.4, "bleu": 0.35}
-
         # ROUGE scores
-        scores = self.rouge_scorer.score(reference, generated)
+        scores = self.rouge_scorer.score_multi(references, generated)
         rouge_scores = {
             "rouge1": scores['rouge1'].fmeasure,
             "rouge2": scores['rouge2'].fmeasure,
@@ -286,10 +275,10 @@ class BenchmarkRunner:
         }
 
         # BLEU score
-        ref_tokens = reference.split()
+        ref_tokens = [reference.split() for reference in references]
         gen_tokens = generated.split()
         bleu = sentence_bleu(
-            [ref_tokens],
+            ref_tokens,
             gen_tokens,
             smoothing_function=self.smoothing.method1
         )
@@ -300,7 +289,7 @@ class BenchmarkRunner:
         self,
         source: str,
         generated: str,
-        reference: str,
+        references: List[str],
         category: CategoryDefinition,
     ) -> Dict:
         """Evaluate a single sample.
@@ -308,14 +297,14 @@ class BenchmarkRunner:
         Args:
             source: Source text
             generated: Generated summary
-            reference: Reference summary
+            references: Reference summaries
             category: Evaluation category
 
         Returns:
             Dictionary with all evaluation results
         """
         # Traditional metrics
-        traditional = self.calculate_traditional_metrics(generated, reference)
+        traditional = self.calculate_traditional_metrics(generated, references)
 
         # LLM-as-Judge evaluation
         context = f"Source:\n{source}\n\nSummary:\n{generated}"
@@ -328,7 +317,7 @@ class BenchmarkRunner:
                 "matches": llm_result.matches_category,
                 "confidence": llm_result.confidence,
                 "property_scores": {
-                    name: score.raw_score
+                    name: score.model_score
                     for name, score in llm_result.property_scores.items()
                 },
                 "feedback": llm_result.feedback,
@@ -449,8 +438,6 @@ class BenchmarkRunner:
 
         # Correlation analysis
         if len(results) > 3:
-            from scipy import stats
-
             correlations = {}
             correlations["rouge1_vs_llm"] = stats.pearsonr(rouge1_scores, llm_scores)[0]
             correlations["rouge2_vs_llm"] = stats.pearsonr(rouge2_scores, llm_scores)[0]
@@ -515,7 +502,7 @@ class BenchmarkRunner:
             Dictionary with all results
         """
         if benchmarks is None:
-            benchmarks = ["summeval", "xsum", "reddit_tifu", "qags"]
+            benchmarks = ["summeval", "xsum", "qags"]
 
         all_results = {}
 
@@ -641,9 +628,9 @@ def main():
             runner.print_analysis(result)
             results = {args.dataset: result}
         else:
-            # Default: run top 4 benchmarks
+            # Default: run top 3 benchmarks
             results = await runner.run_all_benchmarks(
-                benchmarks=["summeval", "qags", "xsum", "reddit_tifu"],
+                benchmarks=["summeval", "qags", "xsum"],
                 samples_per_benchmark=args.samples
             )
 

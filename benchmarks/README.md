@@ -89,7 +89,7 @@ Research shows LLM-as-Judge (especially GPT-4 based):
 
 ```bash
 # Install dependencies
-pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge" datasets rouge-score scipy
+pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge" datasets rouge-score nltk scipy
 
 # Run benchmark evaluation
 python run_benchmarks.py --dataset cnn_dailymail --provider openai --model gpt-6-luna --samples 100
@@ -97,7 +97,11 @@ python run_benchmarks.py --dataset cnn_dailymail --provider openai --model gpt-6
 
 The script prints the ROUGE and BLEU scores, the judge's scores, and the estimated cost of the run.
 
-It does not load summaries written by a model yet. It judges each reference summary with ` [Generated]` appended, so the scores say nothing about a model. To judge real summaries, load them in `load_benchmark_data()`. `--dataset summeval` fails, because that dataset holds a list of summaries for each article.
+Without one of these packages, the script stops before it evaluates anything.
+
+With `--dataset summeval`, it judges one machine-written summary for each article, from a different system each time. ROUGE and BLEU compare that summary with all the human ones. For the other datasets, it does not load summaries written by a model yet. It judges each reference summary with ` [Generated]` appended, so the scores say nothing about a model. To judge real summaries, load them in `load_benchmark_data()`.
+
+`--all` runs `summeval`, `xsum` and `qags`. On 2026-12-25, `reddit_tifu` and `multinews` were on Hugging Face only as loading scripts, which `datasets` 4 and later refuses, and `samsum` was not available.
 
 We have not measured how well the judge or ROUGE agrees with human ratings.
 

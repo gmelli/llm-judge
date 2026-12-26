@@ -32,6 +32,7 @@ from llm_judge import (
     Judge,
     CategoryDefinition,
     CharacteristicProperty,
+    Placeholder,
     PropertyType,
     Range,
     Example,
@@ -53,7 +54,7 @@ class SummarizationEvaluator:
                     name="factual_accuracy",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="All facts in summary are present in or directly inferable from source",
-                    measurement_function=lambda c: 1.0,  # LLM evaluates
+                    measurement_function=Placeholder(1.0),  # LLM evaluates
                     threshold=0.9,
                     weight=3.0,
                 ),
@@ -62,7 +63,7 @@ class SummarizationEvaluator:
                     name="key_point_coverage",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Covers all major points from the source article",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.75,
                     weight=2.0,
                 ),
@@ -71,7 +72,7 @@ class SummarizationEvaluator:
                     name="conciseness",
                     property_type=PropertyType.TYPICAL,
                     formal_definition="Summary is appropriately brief without losing essential information",
-                    measurement_function=lambda c: len(c.split()) < 150,  # Most summaries should be <150 words
+                    measurement_function=Placeholder(True),  # The text holds the article too
                     threshold=True,
                     weight=1.0,
                 ),
@@ -80,7 +81,7 @@ class SummarizationEvaluator:
                     name="coherence",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Summary flows logically and is easy to understand",
-                    measurement_function=lambda c: '.' in c and len(c.split('.')) > 1,
+                    measurement_function=Placeholder(True),  # The text holds the article too
                     threshold=True,
                     weight=1.5,
                 ),
@@ -89,7 +90,7 @@ class SummarizationEvaluator:
                     name="non_redundancy",
                     property_type=PropertyType.TYPICAL,
                     formal_definition="Avoids repeating the same information",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=0.8,
                     weight=1.0,
                 ),
@@ -123,7 +124,7 @@ class SummarizationEvaluator:
                     name="no_fabricated_facts",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Contains no facts, names, numbers, or claims not in the source",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=True,
                     weight=5.0,  # Heavily weighted
                 ),
@@ -131,7 +132,7 @@ class SummarizationEvaluator:
                     name="no_unsupported_inferences",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Makes no conclusions that aren't directly supported by source",
-                    measurement_function=lambda c: 1.0,
+                    measurement_function=Placeholder(1.0),
                     threshold=True,
                     weight=3.0,
                 ),
@@ -139,10 +140,10 @@ class SummarizationEvaluator:
         )
 
 
-def raw_score(result, property_name: str) -> float:
-    """Score of one property, or 0 if it was not scored."""
+def model_score(result, property_name: str) -> float:
+    """The model's score for one property, or 0 if it gave none."""
     score = result.property_scores.get(property_name)
-    return score.raw_score if score else 0
+    return score.model_score or 0 if score else 0
 
 
 async def evaluate_summary_batch(
@@ -193,9 +194,9 @@ async def evaluate_summary_batch(
             'summary_id': i,
             'quality_score': quality_result.membership_score,
             'quality_match': quality_result.matches_category,
-            'factual_accuracy': raw_score(quality_result, 'factual_accuracy'),
-            'coherence': raw_score(quality_result, 'coherence'),
-            'coverage': raw_score(quality_result, 'key_point_coverage'),
+            'factual_accuracy': model_score(quality_result, 'factual_accuracy'),
+            'coherence': model_score(quality_result, 'coherence'),
+            'coverage': model_score(quality_result, 'key_point_coverage'),
             'hallucination_free': hallucination_result.matches_category,
             'hallucination_score': hallucination_result.membership_score,
             'word_count': len(summary.split()),
@@ -228,11 +229,11 @@ async def evaluate_model_outputs(
     # Load dataset
     if DATASETS_AVAILABLE:
         if dataset_name == "cnn_dailymail":
-            dataset = load_dataset("cnn_dailymail", "3.0.0", split="test")
+            dataset = load_dataset("abisee/cnn_dailymail", "3.0.0", split="test")
             article_key = "article"
             summary_key = "highlights"
         elif dataset_name == "xsum":
-            dataset = load_dataset("xsum", split="test")
+            dataset = load_dataset("EdinburghNLP/xsum", split="test")
             article_key = "document"
             summary_key = "summary"
         else:

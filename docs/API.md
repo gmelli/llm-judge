@@ -60,13 +60,35 @@ property = CharacteristicProperty(
 - `name` (str): Property identifier
 - `property_type` (PropertyType): NECESSARY, SUFFICIENT, or TYPICAL
 - `formal_definition` (str): Mathematical/logical definition
-- `measurement_function` (Callable): Function to measure the property
+- `measurement_function` (Callable): Function to measure the property. For a property that only the model can judge, use a [`Placeholder`](#placeholder)
 - `threshold` (Union[float, Range, bool]): Acceptable values
 - `weight` (float): Importance in category determination (default: 1.0)
 
 **Methods:**
 - `measure(content)`: Measure property value for content
 - `meets_threshold(value)`: Check if value meets requirement
+
+---
+
+### Placeholder
+
+A measurement function for a property that only the model can judge. It returns the same value for every text.
+
+```python
+from llm_judge import CharacteristicProperty, Placeholder, PropertyType
+
+property = CharacteristicProperty(
+    name="polite",
+    property_type=PropertyType.NECESSARY,
+    formal_definition="The tone is polite",
+    measurement_function=Placeholder(1.0),
+    threshold=1.0,
+)
+```
+
+The value counts only in `compare()`, which never asks the model, and when the model gives no score.
+
+Do not use a function that returns a constant, such as `lambda c: 1.0`, in its place. That counts as a measurement, so the property passes, or fails, for every text, whatever the model says.
 
 ---
 
@@ -148,7 +170,9 @@ judge = Judge(
 - `provider` (Union[str, JudgeProvider, List[JudgeProvider]]): LLM provider(s). A list holds provider instances, not names. Any other value raises `TypeError`. Without a provider, the mock provider invents the verdicts, and a warning says so
 - `temperature` (Optional[float]): Sampling temperature. The default, `None`, uses the model's own. Current OpenAI models reject any other value, and Claude ignores the setting with a warning
 - `consensus_mode` (Optional[ConsensusMode]): For multi-provider consensus
-- `cache_enabled` (bool): Enable result caching. A result is stored by its text and the name of the category, so call `clear_cache()` after you change a category
+- `weights` (Optional[List[float]]): One weight above 0 for each provider in the list. Needs `consensus_mode=ConsensusMode.WEIGHTED`
+- `cache_enabled` (bool): Enable result caching. A stored result is used again only for the same text and an unchanged category. The cache does not see a change in a helper that a measurement function calls, so call `clear_cache()` after one
+- Other settings, such as `model`, `api_key` and `temperature`, go to a provider that is given by name. With provider instances they raise `TypeError`: set them on the instances
 
 ### Methods
 
@@ -167,6 +191,8 @@ result = await judge.evaluate(
 
 **Returns:** `EvaluationResult`
 
+With the cache enabled, equal texts that are evaluated at the same time for the same category are judged once.
+
 **Raises:** `EvaluationError` if a provider does not produce a usable verdict. See [Error Handling](#error-handling).
 
 #### compare()
@@ -183,14 +209,14 @@ comparison = await judge.compare(
 
 **Returns:** `ComparisonResult`
 
-Some measurement functions are placeholders that return the same value for every text, so `compare()` sees no change in these properties:
+A `Placeholder` returns the same value for every text, so `compare()` sees no change in these properties:
 - every property of a category loaded from a file
 - both properties of `safe_content`
 - `formality_score` in `academic_writing` and `technical_terms` in `technical_documentation`
 
 #### batch_evaluate()
 
-Evaluate multiple contents. At most `max_concurrent` evaluations run at the same time. Calls to OpenAI, Claude and Gemini run one after another today, whatever the limit is.
+Evaluate multiple contents. At most `max_concurrent` evaluations run at the same time. With several providers, each evaluation asks all of them at once. With the cache enabled, equal texts are judged once. A Gemini provider holds at most 100 requests open, also when `max_concurrent` is higher. The others wait.
 
 ```python
 results = await judge.batch_evaluate(
@@ -208,13 +234,17 @@ results = await judge.batch_evaluate(
 
 **Returns:** A dictionary with the number of stored results (`size`), and of evaluations that the cache did (`hits`) and did not (`misses`) answer.
 
+#### close()
+
+Close the connections to the providers. A later evaluation opens new ones. Call it when no evaluation is running: an open one fails, and may do so only after its timeout.
+
 #### get_cost_summary()
 
 **Returns:** A dictionary with the evaluations, tokens and cost of this session, in total and by provider and model. `get_cost_report()` returns a text for printing.
 
-Costs are estimates from a price table of December 2026. The cost of a model that is not in the table is a guess. For OpenAI and Claude, a warning is logged when that happens. For Gemini, the token counts are estimates too.
+Costs are estimates. The token counts come from the provider's reply, and the prices from a table of December 2026. The cost of a model that is not in the table is a guess, and a warning is logged when that happens.
 
-The summary leaves out evaluations by several providers and by the mock provider. The `evaluation_cost` of a consensus result is the sum over its providers.
+An evaluation by three providers counts as three evaluations here. The `evaluation_cost` of a consensus result is the sum over its providers. The summary leaves out the mock provider, and replies without a usable verdict, although a provider may charge for those.
 
 ---
 
@@ -235,6 +265,20 @@ result.failed_properties   # List: Properties that failed
 result.passed_properties   # List: Properties that passed
 result.evaluation_cost     # float: Estimated cost in USD
 ```
+
+**Which properties pass:** a property passes when its local measurement meets its threshold, and the model's score decides (above 0.5) only for a property that has no measurement, because its function is a `Placeholder` or raised an exception.
+
+Each entry in `property_scores` keeps the two apart:
+
+```python
+score = result.property_scores["citation_density"]
+score.value            # What the measurement function returned, in the property's own unit
+score.raw_score        # 1.0 if the value meets the threshold, else 0.0
+score.model_score      # The model's score from 0 to 1, or None if it gave none
+score.meets_threshold  # Whether the property passes
+```
+
+With several providers, `model_score` is their average.
 
 **Methods:**
 - `generate_improvement_suggestions()`: Get improvement tips
@@ -295,7 +339,16 @@ judge = Judge(provider="gemini", model="gemini-3.5-flash-lite")
 - `gemini-3.5-flash-lite` (default)
 - `gemini-3.8-flash`
 
-This provider uses the `google-generativeai` package, version 0.5.4 or later, which Google has not supported since 2025-11-30.
+This provider uses the `google-genai` package, from version 1.39.0 up to 3.x. The default model completed one live evaluation with it on 2026-12-26.
+
+**Other settings:**
+- `timeout` (float): Seconds to wait for each try of a request (default: 600). Below 10 it raises `ValueError`, because users report that Google refuses such requests. A request that Google answers with a passing HTTP error, such as 429 or 503, is tried up to three times. A dropped connection is not tried again, and older releases of the library do not retry a timeout either
+- `thinking_budget` (int): Limit on the tokens for thinking. By default none is sent, and the model decides. A model that does not accept the value raises `EvaluationError`
+- `use_structured_output` (bool): Ask for JSON by schema (default: True)
+
+On Python 3.9 the library may log "there are non-text parts in the response" for a normal reply. The verdict is not affected.
+
+**Known limit:** in the live check of 2026-12-26, Gemini's reply carried no score for either property. A property that only the model can judge (`Placeholder`) is then decided by its constant. Check `model_score` before you rely on such a property with Gemini.
 
 #### MockProvider
 
@@ -362,6 +415,8 @@ judge = Judge(
 )
 ```
 
+`Judge` creates a `ConsensusJudge` for a list of providers. If one provider fails, it raises after the others have finished.
+
 ---
 
 ## Registry
@@ -398,7 +453,7 @@ registry.save_to_yaml("categories.yaml")
 - `list_categories()`: List all category names
 - `load_from_yaml(path)`: Load from YAML
 - `load_from_json(path)`: Load from JSON
-- `save_to_yaml(path)`: Save to YAML
+- `save_to_yaml(path)`: Save to YAML. Measurement functions are not saved. After loading, every property has a `Placeholder`
 
 ---
 
@@ -448,8 +503,8 @@ except ValueError as e:
 
 - `EvaluationError`: the API call failed, the model refused, the reply stopped early, or the reply was not the requested JSON. A property score that is not a number from 0 to 1 counts as that too. `provider` and `model` name the judge that failed. The original error, if there is one, is the `__cause__`.
 - `ImportError`: the provider's package is not installed.
-- `ValueError`: the API key is missing, or the provider name is unknown.
-- `TypeError`: `provider` is not a name, a provider instance or a list of provider instances.
+- `ValueError`: the API key is missing, the provider name is unknown, or the `timeout` for Gemini is below 10 seconds.
+- `TypeError`: `provider` is not a name, a provider instance or a list of provider instances, or a setting would have no effect.
 
 For Gemini, a missing package or key raises when the provider is created. For OpenAI and Claude, it raises at the first evaluation.
 

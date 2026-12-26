@@ -5,12 +5,11 @@ LLM behavior for testing and development purposes.
 """
 
 import asyncio
-import hashlib
 import random
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from llm_judge.core.category import CategoryDefinition, Example
+from llm_judge.core.category import CategoryDefinition, Example, cache_key
 from llm_judge.providers.base import EvaluationError, JudgeProvider, ProviderResult
 
 
@@ -105,7 +104,7 @@ class MockProvider(JudgeProvider):
         )
 
         # Response cache for deterministic mode
-        self.response_cache: Dict[str, ProviderResult] = {}
+        self.response_cache: Dict[Tuple[Any, ...], ProviderResult] = {}
 
     def _get_simulated_model(self, model: str) -> str:
         """Extract the model being simulated from the mock model name."""
@@ -138,9 +137,9 @@ class MockProvider(JudgeProvider):
         """
         # Check cache in deterministic mode
         if self.config["deterministic"]:
-            cache_key = self._get_cache_key(content, category)
-            if cache_key in self.response_cache:
-                return self.response_cache[cache_key]
+            key = (self.model, self.temperature, *cache_key(content, category))
+            if key in self.response_cache:
+                return self.response_cache[key]
 
         # Simulate API delay
         await self._simulate_delay()
@@ -154,14 +153,9 @@ class MockProvider(JudgeProvider):
 
         # Cache in deterministic mode
         if self.config["deterministic"]:
-            self.response_cache[cache_key] = result
+            self.response_cache[key] = result
 
         return result
-
-    def _get_cache_key(self, content: str, category: CategoryDefinition) -> str:
-        """Generate cache key for deterministic responses."""
-        key_str = f"{content}:{category.name}:{self.model}:{self.temperature}"
-        return hashlib.md5(key_str.encode()).hexdigest()
 
     async def _simulate_delay(self):
         """Simulate realistic API delay based on model speed."""

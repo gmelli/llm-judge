@@ -6,7 +6,9 @@ of in a user's program. Nothing leaves the machine.
 """
 
 import json
+import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -20,6 +22,8 @@ RETIRED_MODELS = {
     "gpt-4",
     "gpt-4-turbo-preview",
     "gpt-3.5-turbo",
+    "gemini-1.5-flash",
+    "gemini-2.0-flash-exp",
 }
 
 VERDICT = {
@@ -35,21 +39,47 @@ class FakeProviderAPI:
 
     def __init__(self):
         self.requests = []
+        self.headers = []
         self.text = json.dumps(VERDICT)
         self.stop_reason = None
         self.refusal = None
         self.status = 200
+        self.failures = []  # Statuses for the next requests, before the normal answers
+        self.gate = None  # A threading.Barrier holds requests until enough are open
+        self.delay = 0  # Seconds that each request stays open, after the gate
+        self.open = self.most_open = 0
+        self.lock = threading.Lock()
+
+    def hold(self):
+        """Count the open requests, and keep this one open while the gate is shut."""
+        with self.lock:
+            self.open += 1
+            self.most_open = max(self.most_open, self.open)
+        try:
+            if self.gate:
+                self.gate.wait()
+        except threading.BrokenBarrierError:
+            self.status = 400
+        time.sleep(self.delay)
+        with self.lock:
+            self.open -= 1
 
     def rejection(self, path, body):
         """Return (status, message) for a request the real API would refuse."""
+        if self.failures:
+            return self.failures.pop(0), "passing failure"
         if self.status != 200:
             return self.status, "forced failure"
+        if "model" not in body:
+            return 404, f"no such path: {path}"
         if body["model"] in RETIRED_MODELS:
             return 404, f"model: {body['model']} not found"
         if path.endswith("/messages"):
             for name in ("temperature", "top_p", "top_k"):
                 if name in body:
                     return 400, f"{name}: not supported"
+        elif path.endswith(":generateContent"):
+            return None
         elif body.get("temperature", 1) != 1:
             return 400, "temperature: only the default (1) is supported"
         elif "max_tokens" in body:
@@ -71,6 +101,35 @@ class FakeProviderAPI:
                 "stop_reason": self.stop_reason or "end_turn",
                 "stop_sequence": None,
                 "usage": {"input_tokens": 1000, "output_tokens": 100},
+            }
+        if path.endswith(":generateContent"):
+            if self.refusal:
+                return {"promptFeedback": {"blockReason": self.refusal}}
+            # Gemini is asked for the same verdict under other names
+            text = self.text.replace("category_match", "matches_category")
+            text = text.replace('"scores"', '"property_scores"')
+            return {
+                "candidates": [
+                    {
+                        "index": 0,
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"text": "Let me see.", "thought": True},
+                                {"text": text, "thoughtSignature": "c2ln"},
+                            ],
+                        },
+                        "finishReason": self.stop_reason or "STOP",
+                    }
+                ],
+                # Thinking is counted apart from the answer
+                "usageMetadata": {
+                    "promptTokenCount": 1000,
+                    "candidatesTokenCount": 60,
+                    "thoughtsTokenCount": 40,
+                    "totalTokenCount": 1100,
+                },
+                "modelVersion": body["model"],
             }
         return {
             "id": "chatcmpl-1",
@@ -103,7 +162,14 @@ def fake_api(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            gemini = re.fullmatch(
+                r"/v1beta/models/([^/:]+):generateContent", self.path
+            )
+            if gemini:
+                body["model"] = gemini[1]
             api.requests.append(body)
+            api.headers.append(self.headers)
+            api.hold()
             rejected = api.rejection(self.path, body)
             if rejected:
                 status, message = rejected
@@ -121,14 +187,20 @@ def fake_api(monkeypatch):
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128  # Many requests arrive together
+
+    server = Server(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
     monkeypatch.setenv("OPENAI_BASE_URL", f"{url}/v1")
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", url)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.setenv(name, "test-key")
     yield api
+    if api.gate:
+        api.gate.abort()
     server.shutdown()
     server.server_close()

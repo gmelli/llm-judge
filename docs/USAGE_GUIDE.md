@@ -205,7 +205,7 @@ result = await judge.evaluate(content, category)
 ### Multi-Provider Consensus
 
 ```python
-from llm_judge import ConsensusJudge, ConsensusMode
+from llm_judge import ConsensusMode
 from llm_judge.providers.anthropic import AnthropicProvider
 from llm_judge.providers.gemini import GeminiProvider
 from llm_judge.providers.openai import OpenAIProvider
@@ -222,15 +222,15 @@ judge = Judge(
     consensus_mode=ConsensusMode.UNANIMOUS
 )
 
-# Weighted consensus: Judge weighs all providers equally, ConsensusJudge takes weights
-weighted_judge = ConsensusJudge(
-    [OpenAIProvider(), AnthropicProvider(), GeminiProvider()],
+# Weighted consensus
+judge = Judge(
+    provider=[OpenAIProvider(), AnthropicProvider(), GeminiProvider()],
     consensus_mode=ConsensusMode.WEIGHTED,
     weights=[0.5, 0.3, 0.2]  # OpenAI gets 50% weight
 )
 ```
 
-`ConsensusJudge` has only `evaluate()`. It has no cache, no cost tracking, and no `compare()` or `batch_evaluate()`.
+Settings such as `model` and `temperature` belong to a provider, for example `OpenAIProvider(model="gpt-6.2-sol")`. `Judge` raises `TypeError` if you pass them next to provider instances.
 
 If one of the providers fails, `evaluate()` raises `EvaluationError`. A failed judge is not counted as a vote.
 
@@ -265,7 +265,11 @@ for content, result in zip(contents, results):
     print(f"{content[:30]}... -> {result.matches_category}")
 ```
 
-Calls to OpenAI, Claude and Gemini run one after another today, so a batch takes as long as a loop, whatever `max_concurrent` is. The limit matters for custom providers that await their calls.
+Up to `max_concurrent` evaluations run at the same time. With several providers, each evaluation asks all of them at once, so five evaluations by three providers are 15 open requests. A Gemini provider holds at most 100 requests open, and the others wait.
+
+A custom provider takes part in this if it awaits its calls. For a blocking SDK, see [Adding a New Provider](DEVELOPMENT.md#adding-a-new-provider).
+
+Cancelling a batch does not stop the requests that were already sent. After Ctrl-C, the program ends without waiting for them.
 
 ## Provider Configuration
 
@@ -335,10 +339,12 @@ CharacteristicProperty(
     name="good_writing",
     property_type=PropertyType.NECESSARY,
     formal_definition="The text is well written",
-    measurement_function=lambda c: True,  # Too simplistic
+    measurement_function=lambda c: True,  # Measures nothing, so it always passes
     threshold=True,
 )
 ```
+
+If no function can measure the property, say so with `measurement_function=Placeholder(1.0)`. The model's score then decides whether the property passes. See [EvaluationResult](API.md#evaluationresult).
 
 ### 2. Category Hierarchy
 
@@ -387,7 +393,7 @@ print(f"Cache hits: {stats['hits']}")
 judge.clear_cache()
 ```
 
-A result is stored by its text and the name of the category. Clear the cache after you change a category.
+A stored result is used again only for the same text and an unchanged category. The cache does not see a change in a helper that a measurement function calls, so clear it after one.
 
 ## Common Use Cases
 

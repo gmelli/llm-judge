@@ -10,6 +10,7 @@ from llm_judge.core.category import (
     CharacteristicProperty,
     EvaluationRubric,
     Example,
+    Placeholder,
     PropertyType,
     Range,
 )
@@ -31,6 +32,7 @@ __all__ = [
     "CategoryDefinition",
     "CharacteristicProperty",
     "PropertyType",
+    "Placeholder",
     "Range",
     "Example",
     "EvaluationRubric",

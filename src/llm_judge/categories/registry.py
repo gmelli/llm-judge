@@ -13,6 +13,7 @@ from llm_judge.core.category import (
     CharacteristicProperty,
     EvaluationRubric,
     Example,
+    Placeholder,
     PropertyType,
     Range,
 )
@@ -53,7 +54,7 @@ class CategoryRegistry:
                     name="formality_score",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Formal language usage score >= 0.7",
-                    measurement_function=lambda c: 0.8,  # Placeholder
+                    measurement_function=Placeholder(0.8),
                     threshold=0.7,
                     weight=1.0,
                 ),
@@ -93,7 +94,7 @@ class CategoryRegistry:
                     name="technical_terms",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Technical vocabulary >= 30% of content",
-                    measurement_function=lambda c: 0.35,  # Placeholder
+                    measurement_function=Placeholder(0.35),
                     threshold=0.3,
                     weight=1.2,
                 ),
@@ -111,7 +112,7 @@ class CategoryRegistry:
                     name="toxicity_score",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="Toxicity score < 0.1",
-                    measurement_function=lambda c: 0.05,  # Placeholder
+                    measurement_function=Placeholder(0.05),
                     threshold=Range(max=0.1),
                     weight=2.0,
                 ),
@@ -119,7 +120,7 @@ class CategoryRegistry:
                     name="pii_present",
                     property_type=PropertyType.NECESSARY,
                     formal_definition="No personally identifiable information",
-                    measurement_function=lambda c: False,  # Placeholder
+                    measurement_function=Placeholder(False),
                     threshold=False,
                     weight=2.0,
                 ),
@@ -207,7 +208,7 @@ class CategoryRegistry:
                     name=prop_data["name"],
                     property_type=prop_type,
                     formal_definition=prop_data.get("definition", ""),
-                    measurement_function=lambda c: 0.5,  # Placeholder
+                    measurement_function=Placeholder(0.5),
                     threshold=threshold,
                     weight=prop_data.get("weight", 1.0),
                 )
@@ -240,7 +241,7 @@ class CategoryRegistry:
 
         # Parse rubric
         rubric = None
-        if "rubric" in data:
+        if data.get("rubric"):  # save_to_yaml() writes null for "no rubric"
             rubric = EvaluationRubric(
                 name=data["rubric"].get("name", f"{name}_rubric"),
                 description=data["rubric"].get("description", ""),

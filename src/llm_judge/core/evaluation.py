@@ -5,18 +5,54 @@ Evaluation engine and result classes for the LLM-as-Judge framework.
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from llm_judge.core.category import CategoryDefinition, Example
+from llm_judge.core.category import CategoryDefinition, Example, Placeholder
 
 
 @dataclass
 class PropertyScore:
-    """Score for a single characteristic property."""
+    """Score for a single characteristic property.
+
+    Attributes:
+        property_name: Name of the property.
+        value: What the property's measurement function returned.
+        meets_threshold: Whether the property is met. See add_model_scores().
+        weight: Weight of the property.
+        raw_score: 1.0 if the value meets the property's threshold, else 0.0.
+        model_score: The model's score from 0 to 1, or None if it gave none.
+    """
 
     property_name: str
     value: Any
     meets_threshold: bool
     weight: float
     raw_score: float = 0.0
+    model_score: Optional[float] = None
+
+
+def add_model_scores(
+    property_scores: Dict[str, PropertyScore],
+    category: CategoryDefinition,
+    model_scores: Dict[str, float],
+) -> None:
+    """Add the model's scores to the local measurements.
+
+    A threshold is in the unit of its property, such as words, so only a measurement
+    can be compared with it. The model's score, which says how well the property is met,
+    decides only when there is no measurement.
+
+    Args:
+        property_scores: The measured properties, which are changed in place.
+        category: The category that defines the properties.
+        model_scores: The model's score (0-1) for each property.
+    """
+    for prop in category.characteristic_properties:
+        score = property_scores[prop.name]
+        score.model_score = model_scores.get(prop.name)
+        measured = score.value is not None and not isinstance(
+            prop.measurement_function, Placeholder
+        )
+        if not measured and score.model_score is not None:
+            score.meets_threshold = score.model_score > 0.5
 
 
 @dataclass

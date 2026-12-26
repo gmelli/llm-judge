@@ -43,7 +43,7 @@ pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge"
 # Run the validation script, from a clone of the repository
 python examples/reproduce_validation.py --provider gemini --num-samples 100
 
-# This generates about 100 synthetic test cases and evaluates them
+# This generates 100 synthetic test cases, half of them good, and evaluates them
 # Published result: ~82% accuracy, ~$0.01 cost
 ```
 
@@ -57,10 +57,10 @@ pip install "llm-judge[providers] @ git+https://github.com/gmelli/llm-judge" dat
 #### Step 2: Load a Real Dataset
 ```python
 from datasets import load_dataset
-from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, PropertyType
+from llm_judge import Judge, CategoryDefinition, CharacteristicProperty, Placeholder, PropertyType
 
 # Load CNN/DailyMail dataset
-dataset = load_dataset("cnn_dailymail", "3.0.0", split="test[:100]")
+dataset = load_dataset("abisee/cnn_dailymail", "3.0.0", split="test[:100]")
 
 # Create evaluation category
 good_summary_category = CategoryDefinition(
@@ -71,7 +71,7 @@ good_summary_category = CategoryDefinition(
             name="factual_accuracy",
             property_type=PropertyType.NECESSARY,
             formal_definition="All facts in summary match the source",
-            measurement_function=lambda c: 1.0,
+            measurement_function=Placeholder(1.0),  # The model decides
             threshold=True,
             weight=3.0,
         ),
@@ -79,7 +79,7 @@ good_summary_category = CategoryDefinition(
             name="relevance",
             property_type=PropertyType.NECESSARY,
             formal_definition="Captures key information",
-            measurement_function=lambda c: 1.0,
+            measurement_function=Placeholder(1.0),  # The model decides
             threshold=0.7,
             weight=2.0,
         ),
@@ -154,12 +154,12 @@ def compare_with_rouge(dataset):
 ### For Summarization
 1. **CNN/DailyMail** - News summarization
    ```python
-   dataset = load_dataset("cnn_dailymail", "3.0.0")
+   dataset = load_dataset("abisee/cnn_dailymail", "3.0.0")
    ```
 
 2. **XSum** - Abstractive summarization
    ```python
-   dataset = load_dataset("xsum")
+   dataset = load_dataset("EdinburghNLP/xsum")
    ```
 
 3. **Reddit TIFU** - Informal summaries
@@ -227,7 +227,7 @@ On synthetic test cases similar to ours, based on the runs with Gemini 1.5 Flash
 
 2. **Start Small**: Test with 100 examples before scaling
    ```python
-   dataset = load_dataset("cnn_dailymail", split="test[:100]")
+   dataset = load_dataset("abisee/cnn_dailymail", "3.0.0", split="test[:100]")
    ```
 
 ## Validation Transparency

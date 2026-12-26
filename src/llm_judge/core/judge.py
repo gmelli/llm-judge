@@ -3,17 +3,18 @@ Main Judge class that orchestrates evaluations.
 """
 
 import asyncio
-import hashlib
 import warnings
+from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-from llm_judge.core.category import CategoryDefinition
+from llm_judge.core.category import CategoryDefinition, cache_key
 from llm_judge.core.evaluation import (
     ComparisonEvaluator,
     ComparisonResult,
     EvaluationEngine,
     EvaluationResult,
+    add_model_scores,
 )
 from llm_judge.providers.base import JudgeProvider
 from llm_judge.utils.consensus import ConsensusJudge, ConsensusMode
@@ -33,6 +34,7 @@ class Judge:
         cache_enabled: bool = True,
         track_costs: bool = True,
         cost_history_file: Optional[Path] = None,
+        weights: Optional[List[float]] = None,
         **kwargs,
     ):
         """
@@ -46,10 +48,12 @@ class Judge:
             cache_enabled: Whether to cache evaluation results
             track_costs: Whether to track evaluation costs
             cost_history_file: Optional file to persist cost history
-            **kwargs: Additional provider configuration
+            weights: Weight of each provider in a list, for ConsensusMode.WEIGHTED
+            **kwargs: Settings for a provider that is given by name
 
         Raises:
             ImportError: If the provider's package is not installed
+            TypeError: If a setting would have no effect
         """
         if "providers" in kwargs:
             # Without this, the argument is swallowed and the mock provider judges
@@ -59,9 +63,11 @@ class Judge:
             )
         self.temperature = temperature
         self.cache_enabled = cache_enabled
-        self.cache: Dict[str, EvaluationResult] = {}
+        self.cache: Dict[Tuple[Any, ...], EvaluationResult] = {}
         self._cache_hits = 0
         self._cache_misses = 0
+        # What is being judged now, with a future that is done when the judging ends
+        self._open: Dict[Tuple[Any, ...], asyncio.Future] = {}
         self.evaluation_engine = EvaluationEngine()
         self.comparison_evaluator = ComparisonEvaluator(self.evaluation_engine)
 
@@ -84,10 +90,20 @@ class Judge:
         self.consensus_mode = consensus_mode
 
         # Set up consensus judge if multiple providers
-        if isinstance(self.providers, list) and len(self.providers) > 1:
+        several = isinstance(self.providers, list) and len(self.providers) > 1
+        if weights is not None and not (
+            several and consensus_mode is ConsensusMode.WEIGHTED
+        ):
+            raise TypeError(
+                "weights need consensus_mode=ConsensusMode.WEIGHTED and a list of two "
+                "or more providers"
+            )
+        if isinstance(self.providers, list) and several:
             self.consensus_judge = ConsensusJudge(
                 self.providers,
                 consensus_mode or ConsensusMode.MAJORITY,
+                weights,
+                self.cost_tracker,
             )
         else:
             self.consensus_judge = None  # type: ignore[assignment]
@@ -98,18 +114,20 @@ class Judge:
         """Set up provider(s) based on input."""
         if isinstance(provider, str):
             return self._create_provider(provider, **kwargs)
-        if isinstance(provider, JudgeProvider):
-            return provider
-        if (
-            isinstance(provider, list)
-            and provider
-            and all(isinstance(p, JudgeProvider) for p in provider)
-        ):
-            return provider
-        raise TypeError(
-            "provider must be a provider name, a provider instance, or a list of "
-            f"provider instances, got {provider!r}"
-        )
+        instances = provider if isinstance(provider, list) else [provider]
+        if not instances or not all(isinstance(p, JudgeProvider) for p in instances):
+            raise TypeError(
+                "provider must be a provider name, a provider instance, or a list of "
+                f"provider instances, got {provider!r}"
+            )
+        if self.temperature is not None:
+            kwargs["temperature"] = self.temperature
+        if kwargs:
+            raise TypeError(
+                f"Judge() cannot set {', '.join(kwargs)} on a provider instance; "
+                "pass it when you create the instance"
+            )
+        return provider
 
     def _create_provider(self, provider_name: str, **kwargs) -> JudgeProvider:
         """Create a provider instance by name."""
@@ -155,17 +173,38 @@ class Judge:
         Raises:
             EvaluationError: If a provider did not produce a usable verdict
         """
-        # Check cache
-        digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
-        cache_key = f"{category.name}_{digest}"
         use_cache = self.cache_enabled if use_cache is None else use_cache
+        if not use_cache:
+            self._cache_misses += 1
+            return await self._ask(content, category, return_feedback)
 
-        if use_cache and cache_key in self.cache:
+        # Wait for an equal text that is being judged, and then use its result. A future
+        # belongs to one event loop, and threads with their own loops may share a judge.
+        key = cache_key(content, category)
+        loop = asyncio.get_running_loop()
+        while (loop, key) in self._open:
+            await asyncio.wait([self._open[loop, key]])
+
+        # Check cache
+        if key in self.cache:
             self._cache_hits += 1
-            return self.cache[cache_key]
+            return self.cache[key]
         self._cache_misses += 1
 
-        # Perform evaluation
+        done = self._open[loop, key] = loop.create_future()
+        try:
+            result = self.cache[key] = await self._ask(
+                content, category, return_feedback
+            )
+        finally:
+            del self._open[loop, key]
+            done.set_result(None)
+        return result
+
+    async def _ask(
+        self, content: str, category: CategoryDefinition, return_feedback: bool
+    ) -> EvaluationResult:
+        """Evaluate content with the provider or providers, without the cache."""
         if self.consensus_judge:
             # Use consensus evaluation
             result = await self.consensus_judge.evaluate(content, category)
@@ -182,15 +221,14 @@ class Judge:
 
             # Combine with engine evaluation
             engine_result = self.evaluation_engine.evaluate(content, category)
+            add_model_scores(
+                engine_result.property_scores, category, provider_result.scores or {}
+            )
 
             # Merge results
             result = self._merge_results(
                 engine_result, provider_result, return_feedback
             )
-
-        # Cache result
-        if use_cache:
-            self.cache[cache_key] = result
 
         return result
 
@@ -205,16 +243,6 @@ class Judge:
         else:
             # Ensure membership score is <= 0.5 for non-match
             engine_result.membership_score = min(0.4, provider_result.confidence * 0.5)
-
-        # Use provider's scores if available
-        if provider_result.scores:
-            # Convert simple scores dict to PropertyScore objects
-            for prop_name, score_value in provider_result.scores.items():
-                if prop_name in engine_result.property_scores:
-                    engine_result.property_scores[prop_name].raw_score = score_value
-                    engine_result.property_scores[prop_name].meets_threshold = (
-                        score_value > 0.5
-                    )
 
         # Update engine result with provider information
         engine_result.model_used = provider_result.model
@@ -287,7 +315,8 @@ class Judge:
         Args:
             contents: List of contents to evaluate
             category: The category definition
-            max_concurrent: Maximum concurrent evaluations
+            max_concurrent: Maximum concurrent evaluations. With several providers,
+                each evaluation asks all of them at the same time.
 
         Returns:
             List of EvaluationResults
@@ -299,8 +328,13 @@ class Judge:
         # Create semaphore for concurrency control
         semaphore = asyncio.Semaphore(max_concurrent)
 
+        # evaluate() asks once for equal texts. Here they also wait in line, so that they
+        # do not take a place that a different text can use.
+        locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
         async def evaluate_with_semaphore(content: str) -> EvaluationResult:
-            async with semaphore:
+            lock = locks[content] if self.cache_enabled else asyncio.Lock()
+            async with lock, semaphore:
                 return await self.evaluate(content, category)
 
         # Run evaluations concurrently
@@ -312,6 +346,12 @@ class Judge:
                 raise result
 
         return results  # type: ignore[return-value]
+
+    def close(self) -> None:
+        """Close the connections of the providers. A later evaluation opens new ones."""
+        providers = self.providers
+        for provider in providers if isinstance(providers, list) else [providers]:
+            provider.close()
 
     def clear_cache(self) -> None:
         """Clear the evaluation cache."""
